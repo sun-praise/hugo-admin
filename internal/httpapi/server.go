@@ -22,6 +22,7 @@ import (
 	"github.com/sun-praise/hugo-admin/v3/internal/db"
 	"github.com/sun-praise/hugo-admin/v3/internal/git"
 	"github.com/sun-praise/hugo-admin/v3/internal/hugo"
+	"github.com/sun-praise/hugo-admin/v3/internal/mcpsrv"
 	"github.com/sun-praise/hugo-admin/v3/internal/plugin"
 	"github.com/sun-praise/hugo-admin/v3/internal/realtime"
 	"github.com/sun-praise/hugo-admin/v3/internal/refs"
@@ -64,6 +65,7 @@ type Server struct {
 	settingsSvc *settings.Service
 	aiCfg       *ai.ConfigStore
 	apiToken    string
+	mcpSrv      http.Handler // /api/mcp，供 Claude Code 等外部 agent 调用
 	mux         *http.ServeMux
 }
 
@@ -81,6 +83,12 @@ func New(cfg *config.Config, store *auth.Store, broker *realtime.Broker, opts Op
 		aiSvc: aiSvc, aiCfg: aiCfg, chat: opts.Chat, pluginMgr: opts.Plugins,
 		refsSvc: opts.Refs, settingsSvc: opts.Settings,
 		apiToken: opts.APIToken}
+	// MCP 服务端与内置助手共用同一批后端依赖；鉴权走下方 guardMiddleware
+	s.mcpSrv = mcpsrv.New("hugo-admin", cfg.Version, mcpsrv.Deps{
+		ContentDir: cfg.ContentDir,
+		RepoRoot:   cfg.HugoRoot,
+		Git:        opts.Git,
+	})
 	s.routes()
 	return s
 }
@@ -167,6 +175,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/references/scan", s.handleRefsScan)
 	m.HandleFunc("GET /api/references/backlinks", s.handleRefsBacklinks)
 	m.HandleFunc("GET /api/posts/search", s.handlePostsSearch)
+	// MCP 端点：POST 为主（GET/DELETE 由 SDK 按 405 处理）。路径在 /api/ 下，
+	// 因此自动受 guardMiddleware 保护（Bearer token 或会话 cookie）
+	m.Handle("/api/mcp", s.mcpSrv)
 	m.HandleFunc("POST /api/frontmatter/generate", s.handleFMGenerate)
 	m.HandleFunc("POST /api/image/generate-cover", s.handleImageGenCover)
 	m.HandleFunc("POST /api/article/import", s.handleArticleImport)

@@ -1,4 +1,5 @@
-// Package git 封装 Hugo 仓库的 git 操作：status/commits/push/publish_system。
+// Package git 封装 Hugo 仓库的 git 操作：status/commits/push/publish_system，
+// 以及面向 MCP 工具的 diff 与「暂存并提交」（见 commit.go）。
 // 行为逐条对齐 services/git_service.py（shell out 到 git 命令）。
 package git
 
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,6 +22,9 @@ type PushRecorder interface {
 type Service struct {
 	repoPath string
 	db       PushRecorder // 可为 nil（no-op，对齐 Python database=None）
+
+	// writeMu 串行化 add/commit 这类要抢 index.lock 的写操作（CommitChanges）。
+	writeMu sync.Mutex
 }
 
 func New(repoPath string, db PushRecorder) (*Service, error) {
