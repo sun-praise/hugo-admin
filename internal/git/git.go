@@ -1,4 +1,5 @@
-// Package git 封装 Hugo 仓库的 git 操作：status/commits/push/publish_system。
+// Package git 封装 Hugo 仓库的 git 操作：status/commits/push/publish_system，
+// 以及面向 MCP 工具的 diff 与「暂存并提交」（见 commit.go）。
 // 行为逐条对齐 services/git_service.py（shell out 到 git 命令）。
 package git
 
@@ -9,7 +10,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 )
 
 // PushRecorder 记录推送历史（database 批次接入 sqlite 后实现）。
@@ -20,6 +23,10 @@ type PushRecorder interface {
 type Service struct {
 	repoPath string
 	db       PushRecorder // 可为 nil（no-op，对齐 Python database=None）
+
+	// writeMu 串行化所有要抢 index.lock 的写操作：CommitChanges 与发布路径
+	// （AddAll / Commit / PublishSystem）。
+	writeMu sync.Mutex
 }
 
 func New(repoPath string, db PushRecorder) (*Service, error) {
@@ -102,6 +109,12 @@ func (s *Service) GetStatus() map[string]any {
 
 // AddAll 对齐 add_all。
 func (s *Service) AddAll() (bool, string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.addAll()
+}
+
+func (s *Service) addAll() (bool, string) {
 	ok, _, stderr := s.runGit(true, "add", "-A")
 	if ok {
 		return true, "已添加所有改动到暂存区"
@@ -111,6 +124,12 @@ func (s *Service) AddAll() (bool, string) {
 
 // Commit 对齐 commit：nil 消息用时间戳默认值，"nothing to commit" 特判。
 func (s *Service) Commit(message string) (bool, string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.commit(message)
+}
+
+func (s *Service) commit(message string) (bool, string) {
 	if message == "" {
 		message = "Update blog content - " + time.Now().Format("2006-01-02 15:04:05")
 	}
@@ -157,8 +176,48 @@ func (s *Service) recordPush(remote, branch, fromSHA, toSHA string, commitCount 
 	s.db.RecordPush(remote, branch, fromSHA, toSHA, commitCount, commitMessage, message, success)
 }
 
+// validRemoteName 检查 remote 能作为 git push 的仓库参数原样传递：非空、
+// 不以 - 开头（防选项注入）、不含 ..、空白或控制字符。
+func validRemoteName(remote string) bool {
+	if remote == "" || strings.HasPrefix(remote, "-") || strings.Contains(remote, "..") {
+		return false
+	}
+	for _, r := range remote {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// validBranchName 检查 branch 是普通分支名而不是选项或 refspec：只允许
+// [A-Za-z0-9._/-]，拒绝 - 或 + 开头（选项 / 强推 refspec）、含 :、@{、..
+// 或空白控制字符等。
+func validBranchName(branch string) bool {
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "+") ||
+		strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") ||
+		strings.HasSuffix(branch, ".") || strings.Contains(branch, "..") ||
+		strings.Contains(branch, "@{") || strings.Contains(branch, "//") {
+		return false
+	}
+	for _, r := range branch {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-', r == '/':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Push 对齐 push：branch 为空用当前分支，成败都记录推送历史（db 注入时）。
+// remote / branch 来自请求，先按字面量校验再放在 -- 之后，避免被当成选项
+// 或 refspec（如 branch="--force"、"main:other"）。
 func (s *Service) Push(remote, branch string, setUpstream bool) (bool, string) {
+	if !validRemoteName(remote) {
+		return false, fmt.Sprintf("远端名不合法: %q", remote)
+	}
 	if branch == "" {
 		ok, stdout, stderr := s.runGit(true, "branch", "--show-current")
 		if !ok {
@@ -166,15 +225,17 @@ func (s *Service) Push(remote, branch string, setUpstream bool) (bool, string) {
 		}
 		branch = strings.TrimSpace(stdout)
 	}
+	if !validBranchName(branch) {
+		return false, fmt.Sprintf("分支名不合法: %q", branch)
+	}
 	fromSHA := s.remoteHead(remote, branch)
 	commitMessage := s.headSubject()
 
 	args := []string{"push"}
 	if setUpstream {
-		args = append(args, "-u", remote, branch)
-	} else {
-		args = append(args, remote, branch)
+		args = append(args, "-u")
 	}
+	args = append(args, "--", remote, branch)
 	ok, _, stderr := s.runGit(true, args...)
 
 	toSHA, commitCount := "", 0
@@ -210,13 +271,24 @@ func (s *Service) PublishSystem(commitMessage string) map[string]any {
 		return map[string]any{"success": false, "steps": steps, "message": "没有需要发布的改动"}
 	}
 
-	addOK, addMsg := s.AddAll()
+	// add + commit 在同一把写锁里完成，与并发的 CommitChanges 互斥；
+	// 推送不抢 index.lock，放在锁外
+	var addOK, commitOK bool
+	var addMsg, commitMsg string
+	func() {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		addOK, addMsg = s.addAll()
+		if !addOK {
+			return
+		}
+		commitOK, commitMsg = s.commit(commitMessage)
+	}()
 	steps["add"] = map[string]any{"success": addOK, "message": addMsg}
 	if !addOK {
 		return map[string]any{"success": false, "steps": steps, "message": addMsg}
 	}
 
-	commitOK, commitMsg := s.Commit(commitMessage)
 	steps["commit"] = map[string]any{"success": commitOK, "message": commitMsg}
 	if !commitOK {
 		return map[string]any{"success": false, "steps": steps, "message": commitMsg}

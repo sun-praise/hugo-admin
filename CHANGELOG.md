@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- MCP 服务端（`POST /api/mcp`，Streamable HTTP，无状态）：基于官方 `modelcontextprotocol/go-sdk`，把文章搜索/读取与 git 状态、历史、diff、提交、推送给 Claude Code 这类外部 agent。鉴权复用 `/api/*` 守卫（Bearer API token 或会话）。`git_commit` 暂存并提交、返回 commit hash 且不推送，`git_push` 单独触发推送；另有 `git_commit_message` prompt 按当前改动起草提交信息。接入方式见 `docs/MCP.md`，需求与决策记录见 `docs/plan/mcp-support.md`。
+
 ### Changed
+- 最低 Go 版本从 1.24 提到 1.25（官方 MCP Go SDK 的要求）；随之升级 `golang.org/x/crypto`、`x/net`、`x/sync`、`x/sys`、`x/text`。
 - AI 配置统一：frontmatter 生成、选区辅助（翻译/润色/评价）、AI 改写与对话共用设置页的 `base_url` / `model` / API Key。选区辅助从 Anthropic 兼容端点改为 OpenAI 兼容端点（`model/openai`），设置页保存 key 后无需重启服务；`AI_API_KEY` 未设置时回退到 `DEEPSEEK_API_KEY`（兼容 v2 配置），默认模型更新为 `deepseek-flash`。`AI_BASE_URL` / `AI_MODEL` 仍作为首次启动写入 `.admin/settings.json` 的默认值。
 
   **迁移提示**：旧配置的 `ai.base_url` 如果指向 `https://api.deepseek.com/anthropic`，请改为 OpenAI 兼容根地址（如 `https://api.deepseek.com`）；`deepseek-chat` 已在 DeepSeek 官方端点退役，读取旧设置时会自动迁移为 `deepseek-flash`（自定义/LiteLLM 端点保持原值）。
