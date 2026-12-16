@@ -128,6 +128,17 @@
 
 结论：SMOKE OK。
 
+### 评审意见处理（PR #202，rs/review CONDITIONAL MERGE）
+
+| 意见 | 级别 | 处理 |
+|---|---|---|
+| `search_posts` 的 `per_page` 只钳上界，负数会让 `posts.GetPosts` 切片越界 panic | should-fix | 改为 `min(max(perPage, 1), 50)`，测试补负数用例 |
+| `headFiles` 按空白切 `diff-tree --name-status`，空格与中文路径解析错 | should-fix | 改用 `-z --no-renames` 按 NUL 解析；测试补中文目录与带空格文件名 |
+| `git_push` 的 `remote`/`branch` 未校验，`--force` 会被当选项（强推） | should-fix | `Push` 校验远端名与分支名（拒绝 `-`/`+` 开头、`:`、`..`、空白等），参数前加 `--`；测试覆盖注入写法 |
+| `writeMu` 只锁了 `CommitChanges`，发布路径 `AddAll`/`Commit`/`PublishSystem` 绕过 | should-fix | 发布路径纳入同一把锁（锁内 add+commit，推送在锁外）；测试验证并发提交成功与锁共享 |
+| 带 `paths` 的 `git_commit` 提交失败时路径留在暂存区的副作用未写进文档 | nit | 写进 `docs/MCP.md` 行为说明与 `CommitChanges` 注释 |
+| `DisableLocalhostProtection: true` 的说明 | nit | 评审确认理由成立，无需改动 |
+
 ### 未做
 
 - 没有用 Claude Code CLI 本体实测（只用同协议的 SDK 客户端验证）；实测命令见 `docs/MCP.md`，接入后 `/mcp` 应显示 7 个工具。

@@ -62,7 +62,7 @@ type searchPostsOut struct {
 
 func (s *Server) searchPosts(_ context.Context, _ *mcp.CallToolRequest, in searchPostsIn) (*mcp.CallToolResult, searchPostsOut, error) {
 	page := max(in.Page, 1)
-	perPage := min(cmp.Or(in.PerPage, defaultSearchPerPage), maxSearchPerPage)
+	perPage := min(max(cmp.Or(in.PerPage, defaultSearchPerPage), 1), maxSearchPerPage)
 	res := posts.GetPosts(s.deps.ContentDir, in.Query, in.Category, in.Tag, page, perPage)
 	out := searchPostsOut{
 		Total: res.Total, Page: res.Page, PerPage: res.PerPage,

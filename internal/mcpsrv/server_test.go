@@ -266,10 +266,15 @@ func TestSearchPosts(t *testing.T) {
 	if out.Total != 0 || out.Posts == nil || len(out.Posts) != 0 {
 		t.Fatalf("空结果应是 [] 而非 null: %#v", out.Posts)
 	}
-	// 分页参数钳制：page ≥ 1，per_page ∈ [1, 50]
+	// 分页参数钳制：page ≥ 1，per_page ∈ [1, 50]；负数是 agent 能稳定传到的
+	// 输入，不能放进 posts.GetPosts 的切片计算（perPage < 0 会越界 panic）
 	mustCall(t, cs, "search_posts", map[string]any{"page": 0, "per_page": 1000}, &out)
 	if out.Page != 1 || out.PerPage != maxSearchPerPage {
 		t.Fatalf("分页钳制 = %#v", out)
+	}
+	mustCall(t, cs, "search_posts", map[string]any{"per_page": -5}, &out)
+	if out.PerPage != 1 || out.Total != 2 || len(out.Posts) != 1 {
+		t.Fatalf("负数 per_page 钳制 = %#v", out)
 	}
 	mustCall(t, cs, "search_posts", map[string]any{"per_page": 1}, &out)
 	if out.Total != 2 || out.TotalPages != 2 || !out.HasNext || len(out.Posts) != 1 {

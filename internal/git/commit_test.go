@@ -2,12 +2,15 @@ package git
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // isolateGitConfig 屏蔽宿主机的全局/系统 git 配置（签名、hooks 路径等），
@@ -149,6 +152,121 @@ func TestCommitChangesNewFileAndDeletion(t *testing.T) {
 	}
 	if want := []CommitFile{{Status: "D", Path: "content/post/a.md"}}; !slices.Equal(res.Files, want) {
 		t.Fatalf("Files = %#v, want %#v", res.Files, want)
+	}
+}
+
+func TestCommitChangesNonASCIIAndSpacePaths(t *testing.T) {
+	repo, svc := setupCleanRepo(t)
+	writeFileT(t, repo, "content/post/中文/index.md", "中\n")
+	writeFileT(t, repo, "content/post/with space/a.md", "s\n")
+	res, err := svc.CommitChanges("add 中文与空格路径", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 路径要原样返回：不能被空白切断，也不能是 git 的八进制转义引号形态
+	want := []CommitFile{
+		{Status: "A", Path: "content/post/with space/a.md"},
+		{Status: "A", Path: "content/post/中文/index.md"},
+	}
+	if !slices.Equal(res.Files, want) {
+		t.Fatalf("Files = %#v, want %#v", res.Files, want)
+	}
+
+	writeFileT(t, repo, "content/post/中文/index.md", "中改\n")
+	res, err = svc.CommitChanges("change 中文", []string{"content/post/中文/index.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []CommitFile{{Status: "M", Path: "content/post/中文/index.md"}}; !slices.Equal(res.Files, want) {
+		t.Fatalf("Files = %#v, want %#v", res.Files, want)
+	}
+}
+
+func TestPushRejectsInjectedArgs(t *testing.T) {
+	_, svc := setupCleanRepo(t)
+	for _, tc := range []struct{ remote, branch, want string }{
+		{"", "", "远端名不合法"},
+		{"--force", "", "远端名不合法"},
+		{"ori..gin", "", "远端名不合法"},
+		{"ori gin", "", "远端名不合法"},
+		{"origin", "--force", "分支名不合法"},
+		{"origin", "+main", "分支名不合法"},
+		{"origin", "main:other", "分支名不合法"},
+		{"origin", "@{-1}", "分支名不合法"},
+		{"origin", "ma in", "分支名不合法"},
+	} {
+		ok, msg := svc.Push(tc.remote, tc.branch, false)
+		if ok || !strings.Contains(msg, tc.want) {
+			t.Errorf("Push(%q, %q) = %v %q, want %s", tc.remote, tc.branch, ok, msg, tc.want)
+		}
+	}
+}
+
+// TestConcurrentWritesSerialized：多个 CommitChanges 并发时不互撞 index.lock
+// （writeMu 串行化），每个文件的提交都能成功落地。
+func TestConcurrentWritesSerialized(t *testing.T) {
+	repo, svc := setupCleanRepo(t)
+	const n = 4
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		writeFileT(t, repo, fmt.Sprintf("content/post/file%d.md", i), fmt.Sprintf("f%d\n", i))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rel := fmt.Sprintf("content/post/file%d.md", i)
+			if _, err := svc.CommitChanges("add "+rel, []string{rel}); err != nil {
+				errs <- fmt.Errorf("%s: %w", rel, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("并发提交失败: %v", err)
+	}
+	if got := strings.TrimSpace(runGitT(t, repo, "status", "--porcelain")); got != "" {
+		t.Fatalf("提交后仍有改动: %q", got)
+	}
+	if out := runGitT(t, repo, "log", "--oneline"); strings.Count(out, "\n") != n+1 {
+		t.Fatalf("提交数应为 %d:\n%s", n+1, out)
+	}
+}
+
+// TestWritePathsShareMutex 验证发布路径与 CommitChanges 共用 writeMu：锁被
+// 占住时两者都在等，不会有人绕过锁直接跑 git。
+func TestWritePathsShareMutex(t *testing.T) {
+	repo, svc := setupCleanRepo(t)
+	writeFileT(t, repo, "content/post/p1.md", "p1\n")
+	writeFileT(t, repo, "content/post/p2.md", "p2\n")
+
+	svc.writeMu.Lock()
+	started := make(chan struct{}, 2)
+	done := make(chan struct{}, 2)
+	go func() {
+		started <- struct{}{}
+		svc.PublishSystem("publish")
+		done <- struct{}{}
+	}()
+	go func() {
+		started <- struct{}{}
+		svc.CommitChanges("commit p2", []string{"content/post/p2.md"})
+		done <- struct{}{}
+	}()
+	<-started
+	<-started
+	select {
+	case <-done:
+		t.Fatal("锁被占住时有写操作完成，说明它没走 writeMu")
+	case <-time.After(100 * time.Millisecond):
+	}
+	svc.writeMu.Unlock()
+	for range 2 {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("释放锁后写操作没有完成")
+		}
 	}
 }
 

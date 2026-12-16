@@ -58,7 +58,7 @@ claude mcp add --transport http hugo-admin http://127.0.0.1:5050/api/mcp \
 | `git_log` | 读 | 最近提交（hash、作者、日期、提交信息、改动统计），用来参照既有的提交信息风格 |
 | `git_diff` | 读 | 改动内容。默认看未暂存改动；`staged`、`stat_only`、`paths` 可选（`paths` 相对仓库根，即 `git_path`）。超过 2 万字符会截断 |
 | `git_commit` | 写 | 暂存并提交，返回新提交的 hash 与文件列表。`paths` 留空提交全部改动，给定则只提交这些路径（`git_path`）。**不推送** |
-| `git_push` | 写 | 推送到远端（`remote` 默认 `origin`，`branch` 默认当前分支）。通常会触发站点构建部署 |
+| `git_push` | 写 | 推送到远端（`remote` 默认 `origin`，`branch` 默认当前分支；只接受普通分支名，带选项或 refspec 写法会被拒）。通常会触发站点构建部署 |
 | `git_commit_message`（prompt） | — | 把当前改动与最近提交交给模型起草提交信息。Claude Code 里对应 `/mcp__hugo-admin__git_commit_message` |
 
 只读工具在协议里标了 `readOnlyHint`，写工具没有；客户端可据此区分「查看」和「改动」，配置不同的确认策略。
@@ -83,6 +83,7 @@ agent 会依次调用 `git_status` → `git_diff` →（参考 `git_log`）→ `
 - **两种路径写法。** 文章工具的 `path` 相对 content 目录（`post/hello/index.md`），git 工具（`git_diff` / `git_commit`）的 `paths` 相对仓库根（`content/post/hello/index.md`）。`search_posts` 与 `read_post` 都会返回 `git_path`（即仓库相对写法），直接用它即可；把 `path` 误传给 `git_commit` 时，报错里会提示改用 `git_path`。
 - **路径只收字面量。** `git_commit` / `git_diff` 的 `paths` 必须是仓库内的相对路径；越界（`..`）、`.git/` 内部、以 `-` 或 `:` 开头、含 `* ? [` 的路径都会被拒绝，不会传给 git。
 - **参数校验是严格的。** 传了工具没有的字段、或缺少必填字段（`read_post` 的 `path`、`git_commit` 的 `message`），请求在校验阶段就被拒。
+- **带 `paths` 的 `git_commit` 失败时路径会留在暂存区。** 提交前先把这些路径加入暂存区，若提交本身失败（例如仓库的 `pre-commit` 钩子不通过），不会自动回滚——重试或清理前先用 `git_status` 看一眼。
 - **diff 是 git 自己的输出。** 固定带 `--no-ext-diff --no-textconv`，不会执行仓库里配置的外部 diff 或文本转换程序。
 - **无状态。** 每个请求独立处理，hugo-admin 重启后客户端不需要重新握手。
 - **未跟踪文件同时列在「未暂存」和「未跟踪」里**，与 `/api/git/status` 及发布页的口径一致；未跟踪文件的内容不出现在 `git_diff` 里。

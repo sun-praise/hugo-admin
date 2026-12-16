@@ -81,6 +81,9 @@ func (s *Service) Diff(opts DiffOptions) (string, error) {
 // CommitChanges 暂存并提交。paths 为空 = 暂存全部改动（git add -A，与
 // PublishSystem 一致）；否则只提交指定路径（git commit --only），其余已
 // 暂存内容保持原样。没有可提交的改动时返回 ErrNothingToCommit。
+//
+// 带 paths 时先把这些路径加入暂存区再提交：若提交本身失败（如 pre-commit
+// 钩子不通过），这些路径会留在暂存区且不回滚，与 git 自身行为一致。
 func (s *Service) CommitChanges(message string, paths []string) (CommitResult, error) {
 	message = strings.TrimSpace(message)
 	if message == "" {
@@ -155,19 +158,20 @@ func (s *Service) headHash() (string, error) {
 }
 
 // headFiles 列出 HEAD 这次提交改动的文件。--root 让根提交（没有父节点）
-// 也能列出来。
+// 也能列出来；-z --no-renames 让输出是 NUL 分隔的 status/path 对，路径原样
+// 输出——含空格或中文（core.quotePath 默认转义）都不会被切断或编码。
 func (s *Service) headFiles() ([]CommitFile, error) {
-	ok, stdout, stderr := s.runGit(true, "diff-tree", "--no-commit-id", "--name-status", "-r", "--root", "HEAD")
+	ok, stdout, stderr := s.runGit(true, "diff-tree", "--no-commit-id", "--name-status", "-r", "--root", "--no-renames", "-z", "HEAD")
 	if !ok {
 		return nil, fmt.Errorf("获取提交文件列表失败: %s", strings.TrimSpace(stderr))
 	}
 	files := []CommitFile{}
-	for line := range strings.Lines(stdout) {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
+	fields := strings.Split(stdout, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		if fields[i] == "" {
 			continue
 		}
-		files = append(files, CommitFile{Status: fields[0], Path: fields[len(fields)-1]})
+		files = append(files, CommitFile{Status: fields[i], Path: fields[i+1]})
 	}
 	return files, nil
 }
