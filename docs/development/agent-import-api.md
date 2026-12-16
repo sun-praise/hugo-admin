@@ -17,6 +17,8 @@
   可访问全部 `/api/*` 端点——请把 token 当作管理员凭据保管。
 - 校验使用常数时间比较，不暴露通道是否开启；怀疑泄露时在设置页重新生成即可。
 
+同一套 token 也用于内置的 MCP 服务端（`POST /api/mcp`），让 Claude Code 等 agent 搜索、读取文章并提交、推送改动，见 [MCP 接入](../MCP.md)。
+
 ## 导入文章：POST /api/article/import
 
 `Content-Type: application/json` 时进入 JSON 模式（浏览器 UI 的 multipart

@@ -1,7 +1,7 @@
 # Hugo Admin
 
 [![License](https://img.shields.io/github/license/sun-praise/hugo-admin)](LICENSE)
-[![Go](https://img.shields.io/badge/go-1.24%2B-00ADD8)](https://go.dev/)
+[![Go](https://img.shields.io/badge/go-1.25%2B-00ADD8)](https://go.dev/)
 [![Coverage](https://codecov.io/gh/sun-praise/hugo-admin/graph/badge.svg)](https://codecov.io/gh/sun-praise/hugo-admin)
 [![Hugo](https://img.shields.io/badge/hugo-compatible-ff4088)](https://gohugo.io/)
 [![Documentation](https://img.shields.io/badge/docs-mkdocs--material-blue)](https://sun-praise.github.io/hugo-admin/)
@@ -34,10 +34,11 @@
 - **🤖 AI Assistant**: Blog-aware chat, inline rewrite, article import with AI-enriched frontmatter and cover generation
 - **📧 Email Push**: Push latest posts to subscribers via listmonk
 - **🎨 Theme Management**: Discover, install, preview, and activate Hugo themes
+- **🧩 MCP Server**: Let Claude Code and other agents search/read posts and inspect, commit, or push git changes — see [MCP Server](#mcp-server)
 
 ## Tech Stack (v3)
 
-- **Backend**: Go 1.24+ — standard library `net/http`, `modernc.org/sqlite` (CGO-free), `grpc-go`, `trpc-agent-go`
+- **Backend**: Go 1.25+ — standard library `net/http`, `modernc.org/sqlite` (CGO-free), `grpc-go`, `trpc-agent-go`, `modelcontextprotocol/go-sdk`
 - **Frontend**: React + TypeScript + Vite + Tailwind CSS
 - **Realtime**: Server-Sent Events (`/api/events`), automatic fallback to Socket.IO when connecting to a v2 backend
 - **Storage**: SQLite (shared schema with v2), YAML frontmatter files
@@ -80,12 +81,38 @@ docker run -p 5050:5050 -v ~/.hugo-admin:/root/.hugo-admin -v ~/.hugo-admin/data
 | `HUGO_ROOT` | cwd | Hugo site root |
 | `CONTENT_DIR` | `<HUGO_ROOT>/content` | Content directory |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / `admin` | Bootstrap admin account |
-| `API_TOKEN` | empty | Bearer auth for machine clients; empty disables |
+| `API_TOKEN` | empty | Bearer auth for machine clients (admin API and the `/api/mcp` MCP endpoint); empty disables |
 | `HUGO_SERVER_BASE_URL` | `http://0.0.0.0:1313` | Public URL of the Hugo preview server |
 | `ADMIN_UI_DIR` | `admin-ui` | Built frontend assets directory |
 | `AI_API_KEY` | — | AI provider key fallback; can also be set in Settings → AI. Shared by frontmatter, selection assist, rewrite and chat. `DEEPSEEK_API_KEY` is accepted as a v2-compatible fallback |
 | `AI_BASE_URL` / `AI_MODEL` | DeepSeek defaults | Initial AI provider settings written to `.admin/settings.json` |
 | `OPENROUTER_API_KEY` | — | Cover image generation |
+
+## MCP Server
+
+hugo-admin ships an MCP (Model Context Protocol) server, so agents such as
+Claude Code can work on the blog directly: search and read posts, inspect git
+changes, write a commit message and commit it.
+
+- **Endpoint**: `POST /api/mcp` (Streamable HTTP, stateless)
+- **Auth**: the same guard as the admin API — `Authorization: Bearer <API token>`
+  (generate one on the Settings page under 「API 访问」, or set `API_TOKEN`) or a browser session
+- **Tools**: `search_posts`, `read_post`, `git_status`, `git_log`, `git_diff`,
+  `git_commit` (stage + commit, never pushes), `git_push` (pushes, which usually
+  triggers site deployment) — plus the `git_commit_message` prompt that drafts a
+  commit message from the current changes
+
+```bash
+claude mcp add --transport http hugo-admin http://127.0.0.1:5050/api/mcp \
+  --header "Authorization: Bearer <your token>"
+```
+
+Then in Claude Code, for example after editing a post:
+
+> Look at the current changes with hugo-admin, write a commit message in the
+> repo's usual style and commit them. Don't push.
+
+See [docs/MCP.md](docs/MCP.md) for other clients, tool details and the security model.
 
 ## v2 → v3 Migration
 
@@ -134,6 +161,9 @@ cd frontend && pnpm build           # rebuild admin-ui
 - File operations are confined to `CONTENT_DIR` with path-traversal protection.
 - The server listens on all interfaces (`Addr: ":PORT"`); set a strong
   `SECRET_KEY` and put the service behind a reverse proxy in production.
+- The MCP endpoint (`/api/mcp`) sits behind the same auth guard. An API token
+  lets an agent commit and push, so treat it like the admin password;
+  `git_commit` never pushes — `git_push` does and normally triggers deployment.
 
 ## License
 

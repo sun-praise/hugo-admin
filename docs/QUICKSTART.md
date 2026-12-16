@@ -2,7 +2,7 @@
 
 ## 一、安装依赖
 
-- Go 1.24+（后端）
+- Go 1.25+（后端）
 - Node >= 22 + pnpm 9+（前端构建）
 - Hugo（可选，仅影响 Hugo 服务器控制功能）
 
@@ -45,7 +45,7 @@ cp .env.example .env
 | `CONTENT_DIR` | `<HUGO_ROOT>/content` | 内容目录，**必须可写** |
 | `SECRET_KEY` | 开发默认值 | 会话密钥，生产必须修改 |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | admin/admin | 首次启动引导账户 |
-| `API_TOKEN` | 空 | 机器客户端 Bearer 鉴权 |
+| `API_TOKEN` | 空 | 机器客户端 Bearer 鉴权（管理 API 与 `/api/mcp` MCP 端点共用），详见 [MCP 接入](MCP.md) |
 | `AI_API_KEY` | 空 | AI Key 回退值；也可在设置页配置，所有 AI 功能共用 |
 
 完整字段语义见 `internal/config/config.go`。

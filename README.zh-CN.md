@@ -1,7 +1,7 @@
 # Hugo Admin
 
 [![License](https://img.shields.io/github/license/sun-praise/hugo-admin)](LICENSE)
-[![Go](https://img.shields.io/badge/go-1.24%2B-00ADD8)](https://go.dev/)
+[![Go](https://img.shields.io/badge/go-1.25%2B-00ADD8)](https://go.dev/)
 [![Coverage](https://codecov.io/gh/sun-praise/hugo-admin/graph/badge.svg)](https://codecov.io/gh/sun-praise/hugo-admin)
 [![Hugo](https://img.shields.io/badge/hugo-compatible-ff4088)](https://gohugo.io/)
 [![文档](https://img.shields.io/badge/docs-mkdocs--material-blue)](https://sun-praise.github.io/hugo-admin/)
@@ -33,10 +33,11 @@
 - **🤖 AI 助手**：博客感知的对话、内联改写、文章导入（AI 补全 frontmatter 与封面生成）
 - **📧 邮件推送**：通过 listmonk 将最新文章推送给订阅者
 - **🎨 主题管理**：Hugo 主题的发现、安装、预览与启用
+- **🧩 MCP 服务端**：让 Claude Code 等 agent 搜索/读取文章，查看改动并提交、推送——见 [MCP 服务端](#mcp-服务端)
 
 ## 技术栈（v3）
 
-- **后端**：Go 1.24+ —— 标准库 `net/http`、`modernc.org/sqlite`（免 CGO）、`grpc-go`、`trpc-agent-go`
+- **后端**：Go 1.25+ —— 标准库 `net/http`、`modernc.org/sqlite`（免 CGO）、`grpc-go`、`trpc-agent-go`、`modelcontextprotocol/go-sdk`
 - **前端**：React + TypeScript + Vite + Tailwind CSS
 - **实时通信**：Server-Sent Events（`/api/events`），连接 v2 后端时自动回退 Socket.IO
 - **存储**：SQLite（与 v2 共享表结构）+ YAML frontmatter 文件
@@ -80,7 +81,7 @@ docker run -p 5050:5050 -v ~/.hugo-admin:/root/.hugo-admin -v ~/.hugo-admin/data
 | `HUGO_ROOT` | 当前目录 | Hugo 站点根目录 |
 | `CONTENT_DIR` | `<HUGO_ROOT>/content` | 内容目录 |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / `admin` | 首次启动引导账户 |
-| `API_TOKEN` | 空 | 机器客户端 Bearer 鉴权，留空关闭 |
+| `API_TOKEN` | 空 | 机器客户端的 Bearer 鉴权（管理 API 与 `/api/mcp` MCP 端点共用），留空关闭 |
 | `HUGO_SERVER_BASE_URL` | `http://0.0.0.0:1313` | Hugo 预览服务对外地址 |
 | `ADMIN_UI_DIR` | `admin-ui` | 前端构建产物目录 |
 | `AI_API_KEY` | — | AI Key 回退值，也可在设置页填写；frontmatter、选区辅助、AI 改写与对话共用。`DEEPSEEK_API_KEY` 作为 v2 兼容回退 |
@@ -88,6 +89,27 @@ docker run -p 5050:5050 -v ~/.hugo-admin:/root/.hugo-admin -v ~/.hugo-admin/data
 | `OPENROUTER_API_KEY` | — | 封面图生成 |
 
 环境变量也可写入仓库根 `.env`（`.env.example` 为模板，已 gitignore，不会误提交）。
+
+## MCP 服务端
+
+hugo-admin 内置 MCP（Model Context Protocol）服务端，Claude Code 这类 agent 可以直接操作博客：
+搜索和读取文章、查看 git 改动、起草提交信息并提交。
+
+- **端点**：`POST /api/mcp`（Streamable HTTP，无状态）
+- **鉴权**：与管理 API 同一套——`Authorization: Bearer <API token>`（设置 → 常规设置 → 「API 访问」生成，或配置 `API_TOKEN`），或浏览器登录态
+- **工具**：`search_posts`、`read_post`、`git_status`、`git_log`、`git_diff`、`git_commit`（暂存并提交，不推送）、`git_push`（推送，通常会触发站点部署）；
+  另有 `git_commit_message` prompt，按当前改动起草提交信息
+
+```bash
+claude mcp add --transport http hugo-admin http://127.0.0.1:5050/api/mcp \
+  --header "Authorization: Bearer <你的 token>"
+```
+
+之后在 Claude Code 里，比如改完一篇文章后：
+
+> 用 hugo-admin 看一下当前改动，按仓库以往的提交信息风格写一条提交信息并提交，不要推送。
+
+其他客户端的接法、工具细节与安全边界见 [docs/MCP.md](docs/MCP.md)。
 
 ## v2 → v3 迁移
 
@@ -127,6 +149,8 @@ cd frontend && pnpm build           # 重建 admin-ui
 - 密码仅以加盐哈希存于凭据文件（默认 `data/auth.json`）；文件损坏/不可读时启动中止（fail closed），绝不静默重置管理员
 - 文件操作限制在 `CONTENT_DIR` 内，含路径遍历保护
 - 应用监听所有网卡（`Addr: ":PORT"`），生产环境请设置强 `SECRET_KEY` 并置于反向代理之后
+- MCP 端点（`/api/mcp`）走同一套鉴权守卫。API token 能让 agent 提交和推送，请按管理员密码对待；
+  `git_commit` 不推送，`git_push` 才推送并通常会触发部署
 
 ## 许可证
 
