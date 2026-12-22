@@ -331,3 +331,111 @@ func TestPathspecs(t *testing.T) {
 		}
 	}
 }
+
+func TestUnquotePath(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{`"\a\b\f\v.md"`, "\a\b\f\v.md"},
+		{`"\r\n.md"`, "\r\n.md"},
+		{`"\t.md"`, "\t.md"},
+		// 非法八进制 / 位数不足：反斜杠原样保留，不吞掉后面的字符
+		{`"\78x.md"`, `\78x.md`},
+		{`"\12"`, `\12`},
+		// 末尾孤立反斜杠
+		{`"a\"`, `a\`},
+		// 未知转义：只去掉反斜杠
+		{`"\8.md"`, "8.md"},
+		// 没有成对引号：原样返回
+		{`"unterminated.md`, `"unterminated.md`},
+		{`plain.md`, `plain.md`},
+	}
+	for _, c := range cases {
+		if got := unquotePath(c.in); got != c.want {
+			t.Errorf("unquotePath(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestCommitHookRejected(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	svc, _ := New(repoDir, nil)
+	hook := filepath.Join(repoDir, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho \"hook says no\" >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ok, hash, msg := svc.Commit("feat: 会被钩子拒绝")
+	if ok || hash != "" || !strings.HasPrefix(msg, "提交失败:") || !strings.Contains(msg, "hook says no") {
+		t.Fatalf("commit = %v %q %q", ok, hash, msg)
+	}
+	// 提交被拒不丢暂存区：d.md 仍是已暂存
+	if got := fmt.Sprint(svc.GetStatus()["staged"]); got != "[content/post/d.md]" {
+		t.Fatalf("staged after rejected commit = %s", got)
+	}
+}
+
+func TestIndexWriteBlockedByLock(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	svc, _ := New(repoDir, nil)
+
+	if ok, msg := svc.Unstage(nil); ok || msg != "没有指定要取消暂存的文件" {
+		t.Fatalf("unstage 空 = %v %q", ok, msg)
+	}
+	if ok, msg := svc.Unstage([]string{"../../outside.md"}); ok || !strings.Contains(msg, "路径不合法") {
+		t.Fatalf("unstage 越界 = %v %q", ok, msg)
+	}
+
+	// 残留的 index.lock（另一个 git 进程 / 崩溃遗留）让 add / reset 失败，错误原样带出
+	lock := filepath.Join(repoDir, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(lock) })
+	if ok, msg := svc.Unstage([]string{"content/post/d.md"}); ok || !strings.HasPrefix(msg, "取消暂存失败:") || !strings.Contains(msg, "index.lock") {
+		t.Fatalf("unstage with index.lock = %v %q", ok, msg)
+	}
+	if ok, msg := svc.UnstageAll(); ok || !strings.Contains(msg, "index.lock") {
+		t.Fatalf("unstage all with index.lock = %v %q", ok, msg)
+	}
+	if ok, msg := svc.Stage([]string{"content/post/c.md"}); ok || !strings.Contains(msg, "index.lock") {
+		t.Fatalf("stage with index.lock = %v %q", ok, msg)
+	}
+
+	// 锁解除后恢复
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if ok, msg := svc.Unstage([]string{"content/post/d.md"}); !ok {
+		t.Fatalf("unstage after lock removed = %q", msg)
+	}
+}
+
+func TestStageQuotedPathRoundTrip(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	name := "content/post/ctrl\ttab.md"
+	if err := os.WriteFile(filepath.Join(repoDir, name), []byte("tab\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ := New(repoDir, nil)
+	// 含控制字符的路径即使关闭 quotePath 仍会被 git 加引号转义
+	entry := ""
+	for _, u := range svc.GetStatus()["untracked"].([]string) {
+		if strings.Contains(u, "tab.md") {
+			entry = u
+		}
+	}
+	if entry != `"content/post/ctrl\ttab.md"` {
+		t.Fatalf("entry = %q", entry)
+	}
+	if ok, msg := svc.Stage([]string{entry}); !ok {
+		t.Fatalf("stage 转义路径 = %q", msg)
+	}
+	if got := fmt.Sprint(svc.GetStatus()["staged"]); !strings.Contains(got, entry) {
+		t.Fatalf("staged = %s", got)
+	}
+	if ok, msg := svc.Unstage([]string{entry}); !ok {
+		t.Fatalf("unstage 转义路径 = %q", msg)
+	}
+	if got := fmt.Sprint(svc.GetStatus()["untracked"]); !strings.Contains(got, entry) {
+		t.Fatalf("untracked = %s", got)
+	}
+}
