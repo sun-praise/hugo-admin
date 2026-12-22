@@ -9,12 +9,18 @@ import (
 )
 
 // 对齐 routes/image_routes.py 的上传与列表。
-// /api/image/generate-cover 依赖 OpenRouter 图像生成，待后续批次。
-// 插件上传（gRPC image_upload 能力）待插件系统批次；当前直接本地保存。
+// /api/image/generate-cover 见 aisuite_handlers.go；本地 pics/ 保存与
+// image_upload 插件（CDN）两条路都会走，插件优先、失败回退本地。
 
 // route 层扩展名白名单（与服务层不同：这里含 svg）
 var routeImageExtensions = map[string]bool{
 	"png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true, "webp": true,
+}
+
+// rewind 把插件已消费的 reader 拨回开头；包级变量便于测试注入失败。
+var rewind = func(rs io.Seeker) error {
+	_, err := rs.Seek(0, 0)
+	return err
 }
 
 // POST /api/image/upload（multipart: file + article_path）
@@ -60,12 +66,24 @@ func (s *Server) handleImageUpload(w http.ResponseWriter, r *http.Request) {
 	if s.pluginMgr != nil {
 		if target := s.pluginMgr.FindPluginWithCapability("image_upload"); target != nil {
 			name, _ := target["name"].(string)
-			if _, seekErr := file.Seek(0, 0); seekErr == nil {
-				if uploaded := s.uploadViaPlugin(w, r, name, file, header, articlePath); uploaded {
-					return
-				}
+			mimeType := header.Header.Get("Content-Type")
+			if mimeType == "" {
+				mimeType = "application/octet-stream"
 			}
-			// 插件上传失败 → 回退本地保存（对齐 Python fallback 语义）
+			if url, ok := s.uploadViaPlugin(r.Context(), name, filename, mimeType, file, articlePath); ok {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"success": true, "url": url, "message": "图片上传成功",
+				})
+				return
+			}
+			// 插件上传失败 → 回退本地保存（对齐 Python fallback 语义）。
+			// 插件已把 reader 读到 EOF，先 rewind，否则会存出空文件。
+			if err := rewind(file); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"success": false, "message": "重置文件读取位置失败: " + err.Error(),
+				})
+				return
+			}
 		}
 	}
 

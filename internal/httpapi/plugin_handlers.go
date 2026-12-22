@@ -1,15 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/sun-praise/hugo-admin/v3/internal/aigen"
 	"github.com/sun-praise/hugo-admin/v3/internal/plugin"
+	"github.com/sun-praise/hugo-admin/v3/internal/posts"
 	pb "github.com/sun-praise/hugo-admin/v3/proto"
 )
 
@@ -347,37 +349,40 @@ func (s *Server) pluginExists(name string) bool {
 	return false
 }
 
-// uploadViaPlugin 经 ImageUploader 能力插件上传；写响应并返回 true，
-// 失败返回 false 由调用方回退本地保存。
-func (s *Server) uploadViaPlugin(w http.ResponseWriter, r *http.Request, name string, file io.Reader, header *multipart.FileHeader, articlePath string) bool {
+// uploadViaPlugin 经 ImageUploader 能力插件上传，返回公开 URL；
+// 失败（含插件回 success 但 url 为空）返回 ok=false，由调用方回退本地保存。
+func (s *Server) uploadViaPlugin(ctx context.Context, name, filename, mimeType string, file io.Reader, articlePath string) (string, bool) {
 	conn := s.plugins().Conn(name)
 	if conn == nil {
-		return false
+		return "", false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	stream, err := pb.NewImageUploaderClient(conn).Upload(ctx)
 	if err != nil {
-		return false
+		return "", false
 	}
-	mimeType := header.Header.Get("Content-Type")
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
+	// 与本地回退同一上限：超限即中断，由回退分支给出统一的大小错误
+	limited := io.LimitReader(file, posts.MaxImageSize+1)
 	buf := make([]byte, 64*1024)
+	var sent int64
 	first := true
 	for {
-		n, readErr := file.Read(buf)
+		n, readErr := limited.Read(buf)
 		if n > 0 {
+			sent += int64(n)
+			if sent > posts.MaxImageSize {
+				return "", false
+			}
 			chunk := &pb.ImageUploadChunk{Data: buf[:n]}
 			if first {
-				chunk.Filename = header.Filename
+				chunk.Filename = filename
 				chunk.MimeType = mimeType
 				chunk.ArticlePath = articlePath
 				first = false
 			}
 			if stream.Send(chunk) != nil {
-				return false
+				return "", false
 			}
 		}
 		if readErr != nil {
@@ -386,15 +391,35 @@ func (s *Server) uploadViaPlugin(w http.ResponseWriter, r *http.Request, name st
 	}
 	// 对齐 Python：最终发送空终止帧 is_last=true
 	if stream.Send(&pb.ImageUploadChunk{IsLast: true}) != nil {
-		return false
+		return "", false
 	}
 	resp, err := stream.CloseAndRecv()
-	if err != nil || !resp.Success {
-		fmt.Printf("Plugin image upload failed: %v %s\n", err, resp.GetMessage())
-		return false
+	if err != nil || !resp.Success || resp.Url == "" {
+		fmt.Printf("Plugin image upload failed: %v %s url=%q\n", err, resp.GetMessage(), resp.GetUrl())
+		return "", false
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true, "url": resp.Url, "message": "图片上传成功",
-	})
-	return true
+	return resp.Url, true
+}
+
+// uploadGeneratedImage 把内存中的图片字节经 image_upload 能力插件上传（AI 生成
+// 封面用，与手动上传同一条路）；无插件或失败返回 ok=false。
+func (s *Server) uploadGeneratedImage(ctx context.Context, filename, mimeType, articlePath string, data []byte) (string, bool) {
+	if s.pluginMgr == nil {
+		return "", false
+	}
+	target := s.pluginMgr.FindPluginWithCapability("image_upload")
+	if target == nil {
+		return "", false
+	}
+	name, _ := target["name"].(string)
+	return s.uploadViaPlugin(ctx, name, filename, mimeType, bytes.NewReader(data), articlePath)
+}
+
+// generatedImageUploader 把 uploadGeneratedImage 适配成 aigen.Uploader。ctx 决定
+// CDN 上传的生命周期：编辑器内生成传请求 ctx（客户端断开即取消）；导入的封面
+// 在后台 goroutine 生成，响应返回后请求 ctx 已取消，须传 context.Background()。
+func (s *Server) generatedImageUploader(ctx context.Context) aigen.Uploader {
+	return func(filename, mimeType, articlePath string, data []byte) (string, bool) {
+		return s.uploadGeneratedImage(ctx, filename, mimeType, articlePath, data)
+	}
 }

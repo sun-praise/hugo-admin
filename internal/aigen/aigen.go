@@ -5,6 +5,7 @@ package aigen
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -350,11 +351,38 @@ func SaveGeneratedImage(articlePath string, imageBytes []byte, contentDir string
 	if err := os.MkdirAll(picsDir, 0o755); err != nil {
 		return false, fmt.Sprintf("Failed to save image: %v", err)
 	}
-	filename := fmt.Sprintf("cover_%d.png", now.Unix())
+	filename := generatedCoverName(now)
 	if err := os.WriteFile(filepath.Join(picsDir, filename), imageBytes, 0o644); err != nil {
 		return false, fmt.Sprintf("Failed to save image: %v", err)
 	}
 	return true, "pics/" + filename
+}
+
+// Uploader 把生成的封面存到外部存储（如 image_upload 能力插件 → CDN），返回
+// 公开 URL；ok=false 表示不可用或失败，由调用方回退本地 pics/。
+type Uploader func(filename, mimeType, articlePath string, data []byte) (url string, ok bool)
+
+// StoreGeneratedImage 优先经 Uploader 上传（与手动上传走同一条路），失败回退
+// SaveGeneratedImage 本地保存。文章仓库通常忽略 pics/，本地封面部署后会 404。
+func StoreGeneratedImage(articlePath string, imageBytes []byte, contentDir string, now time.Time, upload Uploader) (bool, string) {
+	if upload != nil {
+		if url, ok := upload(uploadedCoverName(articlePath, now), "image/png", articlePath, imageBytes); ok && url != "" {
+			return true, url
+		}
+	}
+	return SaveGeneratedImage(articlePath, imageBytes, contentDir, now)
+}
+
+func generatedCoverName(now time.Time) string {
+	return fmt.Sprintf("cover_%d.png", now.Unix())
+}
+
+// uploadedCoverName 是上传到外部存储的文件名。CDN 对象 key 跨文章共享，只有
+// 秒级时间戳时同一秒两篇文章的封面会互相覆盖：并入文章路径短哈希 + 随机后缀。
+func uploadedCoverName(articlePath string, now time.Time) string {
+	nonce := make([]byte, 2)
+	_, _ = rand.Read(nonce) // Go 1.24+ 的 crypto/rand.Read 不返回错误
+	return fmt.Sprintf("cover_%d_%06x%x.png", now.Unix(), hashString(articlePath)&0xffffff, nonce)
 }
 
 // ExtractImageFromURL 暴露内部工具供测试（data:/http: 图片提取）。

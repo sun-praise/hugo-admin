@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"google.golang.org/grpc"
@@ -51,7 +52,7 @@ func (s *server) SetConfig(ctx context.Context, req *pb.SetConfigRequest) (*pb.S
 }
 
 func (s *server) Upload(stream pb.ImageUploader_UploadServer) error {
-	var filename string
+	var filename, mimeType string
 	for {
 		chunk, err := stream.Recv()
 		if err != nil {
@@ -59,11 +60,33 @@ func (s *server) Upload(stream pb.ImageUploader_UploadServer) error {
 		}
 		if chunk.Filename != "" {
 			filename = chunk.Filename
+			mimeType = chunk.MimeType
+		}
+		// 文件名含 "hang" 时不读后续数据，等流结束：供宿主测试 ctx 超时导致的 Send 失败
+		if strings.Contains(filename, "hang") {
+			<-stream.Context().Done()
+			return stream.Context().Err()
 		}
 		if chunk.IsLast {
+			// 文件名含 "fail" 时模拟上游失败，供宿主回退本地保存的路径测试
+			if strings.Contains(filename, "fail") {
+				return stream.SendAndClose(&pb.ImageUploadResponse{
+					Success: false,
+					Message: "simulated upstream failure",
+				})
+			}
+			// 文件名含 "nourl" 时模拟插件 success 但未给出 URL
+			if strings.Contains(filename, "nourl") {
+				return stream.SendAndClose(&pb.ImageUploadResponse{Success: true, Message: "ok"})
+			}
+			url := "https://cdn.test-plugin.example.com/" + filename
+			// "mime-" 前缀时把收到的 Content-Type 回显进 URL，供宿主断言 mime 推断
+			if strings.HasPrefix(filename, "mime-") {
+				url = "https://cdn.test-plugin.example.com/" + strings.ReplaceAll(mimeType, "/", "_") + "/" + filename
+			}
 			return stream.SendAndClose(&pb.ImageUploadResponse{
 				Success: true,
-				Url:     "https://cdn.test-plugin.example.com/" + filename,
+				Url:     url,
 				ImageId: "img-" + filename,
 				Message: "ok",
 			})

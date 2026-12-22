@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -339,6 +340,93 @@ func TestSaveGeneratedImage(t *testing.T) {
 	if ok, _ := SaveGeneratedImage("y/index.md", []byte("img"), failDir, now); ok {
 		t.Fatal("WriteFile 失败应返回错误")
 	}
+}
+
+func TestStoreGeneratedImage(t *testing.T) {
+	contentDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(contentDir, "post", "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 12, 12, 0, 0, 0, time.UTC)
+	picsDir := filepath.Join(contentDir, "post", "a", "pics")
+
+	// 无上传器 → 本地 pics/
+	ok, rel := StoreGeneratedImage("post/a/index.md", []byte("img"), contentDir, now, nil)
+	if !ok || rel != "pics/cover_"+fmt.Sprint(now.Unix())+".png" {
+		t.Fatalf("ok=%v rel=%q", ok, rel)
+	}
+
+	// 上传器成功 → 用其 URL，不落本地；文件名带文章哈希 + 随机后缀（CDN key 跨文章共享）
+	var gotName, gotMime, gotPath string
+	var gotData []byte
+	up := Uploader(func(filename, mimeType, articlePath string, data []byte) (string, bool) {
+		gotName, gotMime, gotPath, gotData = filename, mimeType, articlePath, data
+		return "https://cdn.example.com/x.png", true
+	})
+	later := now.Add(time.Second)
+	ok, rel = StoreGeneratedImage("post/a/index.md", []byte("img2"), contentDir, later, up)
+	if !ok || rel != "https://cdn.example.com/x.png" {
+		t.Fatalf("ok=%v rel=%q（应返回上传器 URL）", ok, rel)
+	}
+	wantName := fmt.Sprintf("cover_%d_", later.Unix()) + fmt.Sprintf("%06x", hashString("post/a/index.md")&0xffffff)
+	if !strings.HasPrefix(gotName, wantName) || !uploadNameRe.MatchString(gotName) {
+		t.Fatalf("上传文件名 %q 应形如 %s<4 hex>.png", gotName, wantName)
+	}
+	if gotMime != "image/png" || gotPath != "post/a/index.md" || string(gotData) != "img2" {
+		t.Fatalf("上传器参数 mime=%q path=%q data=%q", gotMime, gotPath, gotData)
+	}
+	if _, err := os.Stat(filepath.Join(picsDir, gotName)); !os.IsNotExist(err) {
+		t.Fatalf("走上传器时不应落本地: %v", err)
+	}
+
+	// 上传器失败或返回空 URL → 回退本地
+	fallbacks := []Uploader{
+		func(string, string, string, []byte) (string, bool) { return "", false },
+		func(string, string, string, []byte) (string, bool) { return "", true },
+	}
+	for i, up := range fallbacks {
+		at := now.Add(time.Duration(2+i) * time.Second)
+		want := "pics/cover_" + fmt.Sprint(at.Unix())+".png"
+		ok, rel = StoreGeneratedImage("post/a/index.md", []byte("img3"), contentDir, at, up)
+		if !ok || rel != want {
+			t.Fatalf("fallback[%d]: ok=%v rel=%q want %q", i, ok, rel, want)
+		}
+		if b, err := os.ReadFile(filepath.Join(picsDir, filepath.Base(want))); err != nil || string(b) != "img3" {
+			t.Fatalf("fallback[%d] 本地文件: %q %v", i, b, err)
+		}
+	}
+}
+
+var uploadNameRe = regexp.MustCompile(`^cover_\d+_[0-9a-f]{10}\.png$`)
+
+func TestUploadedCoverName(t *testing.T) {
+	now := time.Date(2026, 10, 12, 12, 0, 0, 0, time.UTC)
+	a := uploadedCoverName("post/2026-12-22-甲/index.md", now)
+	b := uploadedCoverName("post/2026-12-22-乙/index.md", now)
+
+	for _, n := range []string{a, b} {
+		if !uploadNameRe.MatchString(n) {
+			t.Fatalf("文件名 %q 应匹配 %v", n, uploadNameRe)
+		}
+	}
+	// 同一秒不同文章：哈希段不同，CDN 上不会互相覆盖
+	if hashPart(a) == hashPart(b) {
+		t.Fatalf("不同文章同一秒的哈希段应不同: %q vs %q", a, b)
+	}
+	// 哈希段只依赖文章路径，稳定可复现
+	if d := uploadedCoverName("post/2026-12-22-甲/index.md", now.Add(time.Second)); hashPart(d) != hashPart(a) {
+		t.Fatalf("同一文章的哈希段应一致: %q vs %q", a, d)
+	}
+	// 同一文章同一秒重复生成：随机后缀保证不重名
+	if c := uploadedCoverName("post/2026-12-22-甲/index.md", now); c == a {
+		t.Fatalf("同一文章同一秒两次生成应得到不同文件名: %q", c)
+	}
+}
+
+// hashPart 取 cover_<unix>_<hash><nonce>.png 中的 6 位哈希段。
+func hashPart(name string) string {
+	last := strings.Split(strings.TrimSuffix(name, ".png"), "_")
+	return last[len(last)-1][:6]
 }
 
 func TestHashStringAndMin(t *testing.T) {

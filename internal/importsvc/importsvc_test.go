@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -284,6 +285,55 @@ func TestImportCoverBackground(t *testing.T) {
 	_, fm := readArticle(t, contentDir, res.Path)
 	if fm["cover"] == nil {
 		t.Fatal("后台封面完成后 cover 字段应写回")
+	}
+}
+
+// ImageCfg.Upload 非空且成功 → 封面走上传器 URL，cover/image 都写回，不落本地 pics/。
+func TestImportCoverViaUploader(t *testing.T) {
+	overrideCoverEndpoint(t, coverServer(t).URL)
+	contentDir := t.TempDir()
+
+	var gotData []byte
+	upload := aigen.Uploader(func(filename, mimeType, articlePath string, data []byte) (string, bool) {
+		gotData = data
+		return "https://cdn.example.com/" + filename, true
+	})
+	res := Import(contentDir, "f.md", []byte("# 独特标题八\n正文"), "", false, true, true,
+		AICfg{}, ImageCfg{APIKey: "k", Upload: upload}, nil, "", fixedNow)
+
+	if string(gotData) != "fake-png-bytes" {
+		t.Fatalf("上传器收到的数据 = %q", gotData)
+	}
+	_, fm := readArticle(t, contentDir, res.Path)
+	// 上传文件名 = cover_<ts>_<文章路径哈希><随机后缀>.png，cover/image 都指向它
+	want := fmt.Sprintf(`^https://cdn\.example\.com/cover_%d_[0-9a-f]{10}\.png$`, fixedNow.Unix())
+	for _, k := range []string{"cover", "image"} {
+		if v, _ := fm[k].(string); !regexp.MustCompile(want).MatchString(v) {
+			t.Fatalf("%s = %#v, want %s", k, fm[k], want)
+		}
+	}
+	matches, _ := filepath.Glob(filepath.Join(contentDir, filepath.Dir(res.Path), "pics", "*"))
+	if len(matches) != 0 {
+		t.Fatalf("走上传器时不应落本地 pics/: %v", matches)
+	}
+}
+
+// ImageCfg.Upload 失败 → 回退本地 pics/，cover/image 都写回。
+func TestImportCoverUploaderFallback(t *testing.T) {
+	overrideCoverEndpoint(t, coverServer(t).URL)
+	contentDir := t.TempDir()
+	upload := aigen.Uploader(func(string, string, string, []byte) (string, bool) { return "", false })
+
+	res := Import(contentDir, "f.md", []byte("# 独特标题九\n正文"), "", false, true, true,
+		AICfg{}, ImageCfg{APIKey: "k", Upload: upload}, nil, "", fixedNow)
+
+	want := fmt.Sprintf("pics/cover_%d.png", fixedNow.Unix())
+	if raw, err := os.ReadFile(filepath.Join(contentDir, filepath.Dir(res.Path), want)); err != nil || string(raw) != "fake-png-bytes" {
+		t.Fatalf("回退封面文件 %s: %q %v", want, raw, err)
+	}
+	_, fm := readArticle(t, contentDir, res.Path)
+	if fm["cover"] != want || fm["image"] != want {
+		t.Fatalf("cover=%#v image=%#v, want %q", fm["cover"], fm["image"], want)
 	}
 }
 

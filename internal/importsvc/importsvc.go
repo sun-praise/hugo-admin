@@ -30,6 +30,9 @@ type AICfg struct {
 type ImageCfg struct {
 	APIKey string
 	Model  string
+	// Upload 非空时生成的封面优先存到外部存储（image_upload 插件 → CDN），
+	// 失败回退文章旁 pics/；与编辑器内生成封面同一条路。
+	Upload aigen.Uploader
 }
 
 // Result 对齐 import_markdown 返回。
@@ -173,17 +176,18 @@ func generateAndAttachCover(contentDir, articlePath, title, description, content
 	}
 	imageBytes, _ := result.([]byte)
 
-	saveOK, saveResult := aigen.SaveGeneratedImage(articlePath, imageBytes, contentDir, now)
+	saveOK, saveResult := aigen.StoreGeneratedImage(articlePath, imageBytes, contentDir, now, imgCfg.Upload)
 	if !saveOK {
 		return false, saveResult
 	}
 
-	// 写回 cover 字段
+	// 写回 cover/image 字段（与编辑器生成封面一致）
 	rOK, body, fm, _ := posts.ReadFileWithFrontmatter(contentDir, articlePath)
 	if !rOK {
 		return false, "写入封面字段失败"
 	}
 	fm["cover"] = saveResult
+	fm["image"] = saveResult
 	wOK, _, _ := posts.SaveFile(contentDir, articlePath, body, fm, nil)
 	if !wOK {
 		return false, "写入封面字段失败"
