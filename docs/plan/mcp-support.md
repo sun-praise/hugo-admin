@@ -60,6 +60,7 @@
 | prompt `git_commit_message` | — | 把当前改动喂给模型，让它起草提交信息 |
 
 非目标（本次不做）：文章写入 / 创建工具、由服务端自动生成提交信息、前端设置页改动、OAuth。
+（文章创建 / 保存工具已在 2026-12-22 的跟进中补上，见文末「跟进：文章创建与保存」。）
 
 ## 开源参照
 
@@ -141,5 +142,61 @@
 
 ### 未做
 
-- 没有用 Claude Code CLI 本体实测（只用同协议的 SDK 客户端验证）；实测命令见 `docs/MCP.md`，接入后 `/mcp` 应显示 7 个工具。
+- 没有用 Claude Code CLI 本体实测（只用同协议的 SDK 客户端验证）；实测命令见 `docs/MCP.md`，接入后 `/mcp` 应显示 9 个工具（初版为 7 个）。
 - 未部署、未合并 PR（合并由人工执行）。
+
+## 跟进：文章创建与保存（2026-12-22）
+
+需求原话（svtter）：
+
+> 可以通过mcp创建新的文章吗
+>
+> 需要的。这个能力创建 pr 加上把。
+
+| 编号 | 需求 | 出处 |
+|---|---|---|
+| R5 | MCP 支持新建文章与保存（修改）文章 | 「可以通过mcp创建新的文章吗」 |
+| R6 | 补上该能力并开 PR | 「这个能力创建 pr 加上把」 |
+
+新增工具：
+
+| 工具 | 读写 | 说明 |
+|---|---|---|
+| `create_post` | 写 | 复用 `posts.CreatePost` 新建文章骨架（`content/post/<日期>-<slug>/index.md`），同名已存在时报错不覆盖；返回 `path` / `git_path` |
+| `save_post` | 写 | 复用 `posts.SaveFile` 写入/更新文章：`path`、`content`、可选 `frontmatter` / `expected_mtime` / `force`；乐观锁冲突报错并提示先 `read_post` 或 `force=true`；返回 `path` / `git_path` / `mtime` |
+
+设计要点：
+
+- `read_post` 新增数值字段 `mtime`，与 `save_post` 返回的 `mtime` 一起供 `expected_mtime` 乐观锁使用（原 `modified_at` 只精确到秒）。
+- `save_post` 标 `destructiveHint: true`（可能覆盖已有内容）；`create_post` 为纯新增，标 `false`。
+- 复用 REST 既有语义与 `internal/posts` 实现；MCP 层额外做同名文章拦截、标题换行拒绝（避免注入 frontmatter）、错误文本去绝对路径，并补符号链接越界测试。
+- `docs/MCP.md`、README（中英文）、CHANGELOG 同步更新。
+
+任务清单：
+
+- [x] F1 需求落档（本节）
+- [x] F2 `internal/mcpsrv`：新增 `create_post` / `save_post`，`read_post` 补 `mtime`（含测试）
+- [x] F3 `internal/httpapi`：端到端测试覆盖 create_post → save_post → git_commit，工具数更新为 9
+- [x] F4 `docs/MCP.md`、README（中英文）、CHANGELOG 更新
+- [x] F5 全量验证并开 PR（合并由人工执行）
+
+### 跟进验证记录（2026-12-22）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 全量测试（与 CI `test.yml` 同命令） | `GOTOOLCHAIN=go1.26.12 go test -race -coverpkg=./internal/...,./cmd/... ./...` | 全部通过 |
+| 最低 Go 版本构建与静态检查 | `GOTOOLCHAIN=go1.25.0 go build ./... && go vet ./...` | 通过 |
+| 格式 | `gofmt -l internal/ cmd/` | 无输出 |
+| pre-commit | `pre-commit run --files <改动文件>` | 全部通过 |
+| 文档站 | `mkdocs build --strict -d /tmp/hugo-admin-mkdocs-write` | 通过 |
+
+真实二进制冒烟（2026-12-22，`/tmp/hugo-admin-mcp-smoke`，复用初版脚本并扩展）：
+
+1. `tools/list`：9 个工具（含 `create_post`、`save_post`）
+2. `create_post`（标题「冒烟新文章」）→ 返回 `post/2026-12-22-冒烟新文章/index.md` 与仓库相对 `git_path`
+3. `save_post` 写入 frontmatter 与正文 → `read_post` 读回一致
+4. 传过期 `expected_mtime` → 返回 isError「文件已被其他人修改」；`force=true` 覆盖成功
+5. 改既有文章文件 → `git_status` / `git_diff` / `git_commit` 同时提交修改与新建文件（2 个文件，hash 与 `git rev-parse HEAD` 一致）
+6. `git_commit_message` prompt 正常返回
+
+结论：SMOKE OK。

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -174,7 +175,7 @@ func TestInitializeAndFeatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"git_commit", "git_diff", "git_log", "git_push", "git_status", "read_post", "search_posts"}
+	want := []string{"create_post", "git_commit", "git_diff", "git_log", "git_push", "git_status", "read_post", "save_post", "search_posts"}
 	var names []string
 	for _, tl := range tools.Tools {
 		names = append(names, tl.Name)
@@ -194,14 +195,23 @@ func TestInitializeAndFeatures(t *testing.T) {
 			t.Errorf("%s: 缺少 annotations", tl.Name)
 		}
 	}
-	// 参数必填性：只有 read_post.path 与 git_commit.message 必填；其余工具
-	// 的 schema 里不出现 required（SDK 校验入参，多余字段也会被拒）
+	// 参数必填性：只有 read_post.path、create_post.title、save_post.path/content
+	// 与 git_commit.message 必填；其余工具的 schema 里不出现 required
+	// （SDK 校验入参，多余字段也会被拒）
 	for name, tl := range byName {
 		schema, _ := tl.InputSchema.(map[string]any)
 		switch name {
 		case "read_post":
 			if got := fmt.Sprint(schema["required"]); got != "[path]" {
 				t.Errorf("read_post: required = %s", got)
+			}
+		case "create_post":
+			if got := fmt.Sprint(schema["required"]); got != "[title]" {
+				t.Errorf("create_post: required = %s", got)
+			}
+		case "save_post":
+			if got := fmt.Sprint(schema["required"]); got != "[path content]" {
+				t.Errorf("save_post: required = %s", got)
 			}
 		case "git_commit":
 			if got := fmt.Sprint(schema["required"]); got != "[message]" {
@@ -218,6 +228,13 @@ func TestInitializeAndFeatures(t *testing.T) {
 		if !byName[name].Annotations.ReadOnlyHint {
 			t.Errorf("%s 应标 ReadOnlyHint", name)
 		}
+	}
+	create, save := byName["create_post"].Annotations, byName["save_post"].Annotations
+	if create.ReadOnlyHint || *create.DestructiveHint || *create.OpenWorldHint || create.IdempotentHint {
+		t.Errorf("create_post annotations = %#v", create)
+	}
+	if save.ReadOnlyHint || !*save.DestructiveHint || *save.OpenWorldHint || save.IdempotentHint {
+		t.Errorf("save_post annotations = %#v", save)
 	}
 	commit, push := byName["git_commit"].Annotations, byName["git_push"].Annotations
 	if commit.ReadOnlyHint || *commit.DestructiveHint || *commit.OpenWorldHint || commit.IdempotentHint {
@@ -289,7 +306,7 @@ func TestReadPost(t *testing.T) {
 	var out readPostOut
 	mustCall(t, cs, "read_post", map[string]any{"path": "post/hello/index.md"}, &out)
 	if out.Path != "post/hello/index.md" || out.GitPath != "content/post/hello/index.md" ||
-		out.Content != "hello world\n" || out.ModifiedAt == "" {
+		out.Content != "hello world\n" || out.ModifiedAt == "" || out.MTime == 0 {
 		t.Fatalf("out = %#v", out)
 	}
 	if out.Frontmatter["title"] != "Hello Hugo" {
@@ -306,16 +323,184 @@ func TestReadPost(t *testing.T) {
 		"../../etc/passwd": "越界",
 		"/etc/passwd":      "相对 content 目录",
 		"post/nope.md":     "文件不存在: post/nope.md",
-		"post/hello":       "只支持读取文本文件",
+		"post/hello":       "只支持文本文件",
 	} {
 		mustFail(t, cs, "read_post", map[string]any{"path": path}, want)
 	}
 	env.write(t, "content/post/pic.png", "\x89PNG")
-	mustFail(t, cs, "read_post", map[string]any{"path": "post/pic.png"}, "只支持读取文本文件")
+	mustFail(t, cs, "read_post", map[string]any{"path": "post/pic.png"}, "只支持文本文件")
 	// 错误文本不应泄露服务器上的绝对路径
 	if text := mustFail(t, cs, "read_post", map[string]any{"path": "post/nope.md"}, "文件不存在"); strings.Contains(text, env.repo) {
 		t.Fatalf("错误文本泄露绝对路径: %q", text)
 	}
+}
+
+func TestCreatePostTool(t *testing.T) {
+	env := newTestEnv(t)
+	cs := connect(t, env.srv)
+
+	var created createPostOut
+	mustCall(t, cs, "create_post", map[string]any{"title": "我的 Go 文章!"}, &created)
+	wantPath := "post/" + time.Now().Format("2006-01-02") + "-我的-Go-文章/index.md"
+	if created.Path != wantPath || created.GitPath != "content/"+wantPath || created.Message != "文章创建成功" {
+		t.Fatalf("create_post = %#v", created)
+	}
+	var read readPostOut
+	mustCall(t, cs, "read_post", map[string]any{"path": wantPath}, &read)
+	if read.Frontmatter["title"] != "我的 Go 文章!" || read.Frontmatter["draft"] != true ||
+		!strings.Contains(read.Content, "在这里编写你的文章内容") || read.MTime == 0 {
+		t.Fatalf("新建文章 = %#v", read)
+	}
+
+	// 同名文章再次创建应报错，且不覆盖已有内容
+	mustCall(t, cs, "save_post", map[string]any{
+		"path": wantPath, "frontmatter": map[string]any{"title": "我的 Go 文章!"}, "content": "已写好的正文\n",
+	}, &savePostOut{})
+	mustFail(t, cs, "create_post", map[string]any{"title": "我的 Go 文章!"}, "同名文章已存在")
+	mustCall(t, cs, "read_post", map[string]any{"path": wantPath}, &read)
+	if read.Content != "已写好的正文" {
+		t.Fatalf("重复创建不应覆盖已有正文: %q", read.Content)
+	}
+
+	for title, want := range map[string]string{
+		"":     "title 不能为空",
+		"   ":  "title 不能为空",
+		"a\nb": "title 不能包含换行",
+		"a\rb": "title 不能包含换行",
+	} {
+		mustFail(t, cs, "create_post", map[string]any{"title": title}, want)
+	}
+	// title 必填由 schema 校验
+	mustFail(t, cs, "create_post", map[string]any{}, "title")
+}
+
+func TestSavePostTool(t *testing.T) {
+	env := newTestEnv(t)
+	cs := connect(t, env.srv)
+
+	// 更新既有文章：frontmatter 整体替换 + 正文
+	var saved savePostOut
+	mustCall(t, cs, "save_post", map[string]any{
+		"path":        "post/hello/index.md",
+		"frontmatter": map[string]any{"title": "Hello Hugo", "date": "2026-01-02", "tags": []any{"go"}},
+		"content":     "new body\n",
+	}, &saved)
+	if saved.Path != "post/hello/index.md" || saved.GitPath != "content/post/hello/index.md" ||
+		saved.MTime == 0 || saved.Message != "文件保存成功" {
+		t.Fatalf("save_post = %#v", saved)
+	}
+	var read readPostOut
+	mustCall(t, cs, "read_post", map[string]any{"path": "post/hello/index.md"}, &read)
+	if read.Content != "new body" || read.Frontmatter["title"] != "Hello Hugo" ||
+		fmt.Sprint(read.Frontmatter["tags"]) != "[go]" || read.MTime == 0 {
+		t.Fatalf("保存后读取 = %#v", read)
+	}
+
+	// 乐观锁：用 read_post 返回的 mtime 可以保存成功
+	mustCall(t, cs, "save_post", map[string]any{
+		"path":           "post/hello/index.md",
+		"frontmatter":    map[string]any{"title": "Hello Hugo"},
+		"content":        "second\n",
+		"expected_mtime": read.MTime,
+	}, &saved)
+	mustCall(t, cs, "read_post", map[string]any{"path": "post/hello/index.md"}, &read)
+	if read.Content != "second" {
+		t.Fatalf("带 expected_mtime 保存后读取 = %q", read.Content)
+	}
+
+	// 外部改动后，旧 mtime 保存应冲突且不覆盖；force=true 才强制写入
+	env.write(t, "content/post/hello/index.md", "---\ntitle: ext\n---\nexternal\n")
+	// 乐观锁容差 1ms，显式把 mtime 拨到未来，避免用例跑得太快时落在容差内
+	later := time.Now().Add(10 * time.Second)
+	if err := os.Chtimes(filepath.Join(env.repo, "content/post/hello/index.md"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	conflict := mustFail(t, cs, "save_post", map[string]any{
+		"path":           "post/hello/index.md",
+		"frontmatter":    map[string]any{"title": "Hello Hugo"},
+		"content":        "third\n",
+		"expected_mtime": saved.MTime,
+	}, "已被其他人修改")
+	if !strings.Contains(conflict, "read_post") || !strings.Contains(conflict, "force=true") {
+		t.Fatalf("冲突提示缺少重试指引: %q", conflict)
+	}
+	mustCall(t, cs, "read_post", map[string]any{"path": "post/hello/index.md"}, &read)
+	if read.Content != "external\n" {
+		t.Fatalf("冲突时不应覆盖文件: %q", read.Content)
+	}
+	mustCall(t, cs, "save_post", map[string]any{
+		"path":           "post/hello/index.md",
+		"frontmatter":    map[string]any{"title": "Hello Hugo"},
+		"content":        "forced\n",
+		"expected_mtime": 12345.0,
+		"force":          true,
+	}, &saved)
+	mustCall(t, cs, "read_post", map[string]any{"path": "post/hello/index.md"}, &read)
+	if read.Content != "forced" {
+		t.Fatalf("force=true 后读取 = %q", read.Content)
+	}
+
+	// 新建文件：无 frontmatter 时原样写入，父目录自动创建
+	mustCall(t, cs, "save_post", map[string]any{"path": "post/new/raw.md", "content": "raw content\n"}, &saved)
+	if saved.Path != "post/new/raw.md" || saved.GitPath != "content/post/new/raw.md" || saved.MTime == 0 {
+		t.Fatalf("新建 raw = %#v", saved)
+	}
+	data, err := os.ReadFile(filepath.Join(env.repo, "content/post/new/raw.md"))
+	if err != nil || string(data) != "raw content\n" {
+		t.Fatalf("raw 文件内容 = %q, err = %v", data, err)
+	}
+	// 新建带 frontmatter
+	mustCall(t, cs, "save_post", map[string]any{
+		"path":        "post/fresh/index.md",
+		"frontmatter": map[string]any{"title": "Fresh", "draft": true},
+		"content":     "fresh body\n",
+	}, &saved)
+	mustCall(t, cs, "read_post", map[string]any{"path": "post/fresh/index.md"}, &read)
+	if read.Frontmatter["title"] != "Fresh" || read.Frontmatter["draft"] != true || read.Content != "fresh body" {
+		t.Fatalf("新建带 frontmatter = %#v", read)
+	}
+
+	// 保存后的改动可被 git_status 看到，并能用 git_commit 一并提交
+	var st gitStatusOut
+	mustCall(t, cs, "git_status", map[string]any{}, &st)
+	if !st.HasChanges || !slices.Contains(st.Untracked, "content/post/new/") ||
+		!slices.Contains(st.Untracked, "content/post/fresh/") ||
+		!slices.Contains(st.Unstaged, "content/post/hello/index.md") {
+		t.Fatalf("save 后 git_status = %#v", st)
+	}
+	var commit git.CommitResult
+	mustCall(t, cs, "git_commit", map[string]any{
+		"message": "content: 更新与新增文章",
+		"paths": []any{
+			"content/post/hello/index.md", "content/post/new/raw.md", "content/post/fresh/index.md",
+		},
+	}, &commit)
+	if len(commit.Files) != 3 || commit.Branch != "main" {
+		t.Fatalf("commit = %#v", commit)
+	}
+
+	// 路径校验与符号链接越界
+	for path, want := range map[string]string{
+		"":             "path 不能为空",
+		"../x.md":      "越界",
+		"/tmp/x.md":    "相对 content 目录",
+		"post/pic.png": "只支持文本文件",
+	} {
+		mustFail(t, cs, "save_post", map[string]any{"path": path, "content": "x"}, want)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	if err := os.WriteFile(outside, []byte("orig\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(env.repo, "content/post/link.md")); err != nil {
+		t.Fatal(err)
+	}
+	mustFail(t, cs, "save_post", map[string]any{"path": "post/link.md", "content": "pwned\n"}, "访问被拒绝")
+	if data, _ := os.ReadFile(outside); string(data) != "orig\n" {
+		t.Fatalf("符号链接指向的内容被改写: %q", data)
+	}
+	// content 必填由 schema 校验
+	mustFail(t, cs, "save_post", map[string]any{"path": "post/a.md"}, "content")
 }
 
 func TestGitTools(t *testing.T) {
@@ -443,6 +628,18 @@ func TestGitToolsWithoutGitService(t *testing.T) {
 	mustCall(t, cs, "search_posts", map[string]any{}, &out)
 	if out.Total != 2 {
 		t.Fatalf("search_posts = %#v", out)
+	}
+	var created createPostOut
+	mustCall(t, cs, "create_post", map[string]any{"title": "无 git 也能写"}, &created)
+	if created.Path == "" || created.GitPath != "" {
+		t.Fatalf("create_post = %#v（未配置仓库根时不应有 git_path）", created)
+	}
+	var saved savePostOut
+	mustCall(t, cs, "save_post", map[string]any{
+		"path": created.Path, "frontmatter": map[string]any{"title": "无 git 也能写"}, "content": "body\n",
+	}, &saved)
+	if saved.Path != created.Path || saved.GitPath != "" || saved.MTime == 0 {
+		t.Fatalf("save_post = %#v", saved)
 	}
 }
 

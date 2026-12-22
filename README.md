@@ -91,13 +91,15 @@ docker run -p 5050:5050 -v ~/.hugo-admin:/root/.hugo-admin -v ~/.hugo-admin/data
 ## MCP Server
 
 hugo-admin ships an MCP (Model Context Protocol) server, so agents such as
-Claude Code can work on the blog directly: search and read posts, inspect git
-changes, write a commit message and commit it.
+Claude Code can work on the blog directly: search, read, create and edit posts,
+inspect git changes, write a commit message and commit it.
 
 - **Endpoint**: `POST /api/mcp` (Streamable HTTP, stateless)
 - **Auth**: the same guard as the admin API — `Authorization: Bearer <API token>`
   (generate one on the Settings page under 「API 访问」, or set `API_TOKEN`) or a browser session
-- **Tools**: `search_posts`, `read_post`, `git_status`, `git_log`, `git_diff`,
+- **Tools**: `search_posts`, `read_post`, `create_post` (new post skeleton,
+  never overwrites), `save_post` (write body + frontmatter, with `expected_mtime`
+  optimistic locking and `force`), `git_status`, `git_log`, `git_diff`,
   `git_commit` (stage + commit, never pushes), `git_push` (pushes, which usually
   triggers site deployment) — plus the `git_commit_message` prompt that drafts a
   commit message from the current changes

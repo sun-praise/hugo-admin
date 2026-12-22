@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - MCP 服务端（`POST /api/mcp`，Streamable HTTP，无状态）：基于官方 `modelcontextprotocol/go-sdk`，把文章搜索/读取与 git 状态、历史、diff、提交、推送给 Claude Code 这类外部 agent。鉴权复用 `/api/*` 守卫（Bearer API token 或会话）。`git_commit` 暂存并提交、返回 commit hash 且不推送，`git_push` 单独触发推送；另有 `git_commit_message` prompt 按当前改动起草提交信息。接入方式见 `docs/MCP.md`，需求与决策记录见 `docs/plan/mcp-support.md`。
+- MCP 写文章工具：`create_post`（新建文章骨架，同日同名已存在时报错不覆盖）与 `save_post`（写入正文与 frontmatter，支持 `expected_mtime` 乐观锁与 `force` 强制覆盖，标记 `destructiveHint`）；`read_post` / `save_post` 返回数值 `mtime` 供乐观锁使用。MCP 至此共 9 个工具，说明见 `docs/MCP.md`。
 
 ### Changed
 - 最低 Go 版本从 1.24 提到 1.25（官方 MCP Go SDK 的要求）；随之升级 `golang.org/x/crypto`、`x/net`、`x/sync`、`x/sys`、`x/text`。
