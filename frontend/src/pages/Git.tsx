@@ -10,14 +10,21 @@ import {
   Upload,
   ListTree,
   AlertCircle,
+  Plus,
+  Minus,
+  Loader2,
 } from 'lucide-react';
 import {
   getCommits,
   getPushes,
   getGitStatus,
   pushGit,
+  stageGit,
+  unstageGit,
+  commitGit,
 } from '../utils/api';
-import type { Commit, PushRecord, GitStatus } from '../utils/api';
+import type { Commit, PushRecord, GitStatus, GitIndexResponse } from '../utils/api';
+import { commitSubject, groupChanges } from '../utils/git';
 
 type Tab = 'status' | 'commits' | 'pushes';
 
@@ -212,6 +219,8 @@ export default function Git() {
           setUpstream={setUpstream}
           onSetUpstreamChange={setSetUpstream}
           onPush={handlePush}
+          onReloadStatus={loadStatus}
+          onCommitted={() => loadCommits(commitsCountRef.current)}
         />
       ) : tab === 'commits' ? (
         <CommitsView
@@ -241,6 +250,8 @@ function StatusView({
   setUpstream,
   onSetUpstreamChange,
   onPush,
+  onReloadStatus,
+  onCommitted,
 }: {
   status: GitStatus | null;
   loading: boolean;
@@ -249,7 +260,15 @@ function StatusView({
   setUpstream: boolean;
   onSetUpstreamChange: (v: boolean) => void;
   onPush: () => void;
+  onReloadStatus: () => Promise<void>;
+  onCommitted: () => Promise<void>;
 }) {
+  const [message, setMessage] = useState('');
+  const [committing, setCommitting] = useState(false);
+  // 暂存区操作进行中的 key：行级为文件路径，整组为 '*'；期间禁用所有暂存按钮
+  const [indexBusy, setIndexBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+
   if (loading && status === null) {
     return <EmptyState text="加载仓库状态..." />;
   }
@@ -265,11 +284,50 @@ function StatusView({
     );
   }
 
-  const clean =
-    !status.has_changes &&
-    status.staged.length === 0 &&
-    status.unstaged.length === 0 &&
-    status.untracked.length === 0;
+  const groups = groupChanges(status);
+  const stagedCount = groups.staged.length;
+  const clean = stagedCount === 0 && groups.modified.length === 0 && groups.untracked.length === 0;
+  const canCommit = stagedCount > 0 && !committing && indexBusy === null;
+
+  // 暂存 / 取消暂存：串行执行，完成后刷新状态（提交说明草稿不受影响）
+  async function runIndex(key: string, action: () => Promise<GitIndexResponse>) {
+    setIndexBusy(key);
+    setNotice(null);
+    try {
+      const res = await action();
+      if (!res.success) throw new Error(res.message || '操作失败');
+      await onReloadStatus();
+    } catch (e) {
+      setNotice({ tone: 'error', text: e instanceof Error ? e.message : '操作失败' });
+    } finally {
+      setIndexBusy(null);
+    }
+  }
+
+  const stage = (files: string[]) =>
+    runIndex(files.length === 1 ? files[0] : '*', () => stageGit(files));
+  const unstage = (files?: string[]) =>
+    runIndex(files && files.length === 1 ? files[0] : '*', () => unstageGit(files));
+
+  async function handleCommit() {
+    if (!canCommit) return;
+    setCommitting(true);
+    setNotice(null);
+    try {
+      const res = await commitGit(message);
+      if (!res.success) throw new Error(res.message || '提交失败');
+      setNotice({
+        tone: 'success',
+        text: `已提交 ${res.hash.slice(0, 7)}：${commitSubject(res.message)}`,
+      });
+      setMessage('');
+      await Promise.all([onReloadStatus(), onCommitted()]);
+    } catch (e) {
+      setNotice({ tone: 'error', text: e instanceof Error ? e.message : '提交失败' });
+    } finally {
+      setCommitting(false);
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -319,18 +377,108 @@ function StatusView({
         )}
       </div>
 
+      <div className="rounded-[10px] border border-[#e4e4e7] bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <label htmlFor="git-commit-message" className="text-sm font-medium text-zinc-900">
+            提交说明
+          </label>
+          <span className="text-xs text-[#71717a]">
+            {stagedCount > 0 ? `将提交 ${stagedCount} 个已暂存文件` : '暂存区为空'}
+          </span>
+        </div>
+        <textarea
+          id="git-commit-message"
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault();
+              handleCommit();
+            }
+          }}
+          rows={3}
+          placeholder={
+            stagedCount > 0
+              ? '描述这次提交做了什么；留空则使用默认消息'
+              : '先在下方暂存文件，再填写提交说明'
+          }
+          className="w-full resize-y rounded-lg border border-[#e4e4e7] bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-[#9ca3a8] focus:border-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/10"
+        />
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs text-[#9ca3a8]">Ctrl / ⌘ + Enter 提交</span>
+          <button
+            onClick={handleCommit}
+            disabled={!canCommit}
+            className="btn btn-primary"
+          >
+            <GitCommit className="w-4 h-4" />
+            {committing ? '提交中...' : '提交'}
+          </button>
+        </div>
+        {notice && (
+          <div
+            className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm ${
+              notice.tone === 'success' ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-700'
+            }`}
+          >
+            <span className="flex items-start gap-2 min-w-0 break-all">
+              {notice.tone === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+              ) : (
+                <XCircle className="w-4 h-4 mt-0.5 shrink-0" />
+              )}
+              {notice.text}
+            </span>
+            {notice.tone === 'success' && (
+              <button
+                onClick={onPush}
+                disabled={pushing}
+                className="btn btn-ghost btn-sm shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {pushing ? '推送中...' : '推送到远程'}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
       {clean ? (
         <EmptyState text="没有 staged / unstaged / untracked 改动" />
       ) : (
         <div className="rounded-[10px] border border-[#e4e4e7] bg-white overflow-hidden">
-          {status.staged.length > 0 && (
-            <FileGroup title="已暂存 (staged)" tone="green" files={status.staged} />
+          {groups.staged.length > 0 && (
+            <FileGroup
+              title="已暂存 (staged)"
+              tone="green"
+              files={groups.staged}
+              busy={indexBusy}
+              row={{ label: '取消暂存', icon: 'minus', run: (f) => unstage([f]) }}
+              allLabel="全部取消暂存"
+              onAll={() => unstage()}
+            />
           )}
-          {status.unstaged.length > 0 && (
-            <FileGroup title="已修改 (unstaged)" tone="amber" files={status.unstaged} />
+          {groups.modified.length > 0 && (
+            <FileGroup
+              title="已修改 (unstaged)"
+              tone="amber"
+              files={groups.modified}
+              busy={indexBusy}
+              row={{ label: '暂存', icon: 'plus', run: (f) => stage([f]) }}
+              allLabel="全部暂存"
+              onAll={() => stage(groups.modified)}
+            />
           )}
-          {status.untracked.length > 0 && (
-            <FileGroup title="未跟踪 (untracked)" tone="gray" files={status.untracked} />
+          {groups.untracked.length > 0 && (
+            <FileGroup
+              title="未跟踪 (untracked)"
+              tone="gray"
+              files={groups.untracked}
+              busy={indexBusy}
+              row={{ label: '暂存', icon: 'plus', run: (f) => stage([f]) }}
+              allLabel="全部暂存"
+              onAll={() => stage(groups.untracked)}
+            />
           )}
         </div>
       )}
@@ -342,10 +490,19 @@ function FileGroup({
   title,
   tone,
   files,
+  busy,
+  row,
+  allLabel,
+  onAll,
 }: {
   title: string;
   tone: 'green' | 'amber' | 'gray';
   files: string[];
+  /** 正在执行的暂存区操作 key（文件路径或 '*'），非空时禁用本组所有按钮 */
+  busy: string | null;
+  row: { label: string; icon: 'plus' | 'minus'; run: (file: string) => void };
+  allLabel: string;
+  onAll: () => void;
 }) {
   const toneClass =
     tone === 'green'
@@ -353,15 +510,32 @@ function FileGroup({
       : tone === 'amber'
       ? 'bg-amber-50 text-amber-700'
       : 'bg-[#f4f4f5] text-[#3f3f46]';
+  const Icon = row.icon === 'plus' ? Plus : Minus;
   return (
     <div>
-      <div className={`px-4 py-2 text-xs font-medium border-b border-[#e4e4e7] ${toneClass}`}>
-        {title} · {files.length}
+      <div className={`flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium border-b border-[#e4e4e7] ${toneClass}`}>
+        <span>{title} · {files.length}</span>
+        <button
+          onClick={onAll}
+          disabled={busy !== null}
+          className="btn btn-ghost btn-sm shrink-0"
+        >
+          {allLabel}
+        </button>
       </div>
       <ul className="divide-y divide-[#e4e4e7]">
         {files.map((f) => (
-          <li key={f} className="px-4 py-2 font-mono text-sm text-[#3f3f46] break-all">
-            {f}
+          <li key={f} className="flex items-center gap-3 px-4 py-2 hover:bg-[#f4f4f5] transition-colors">
+            <span className="min-w-0 flex-1 font-mono text-sm text-[#3f3f46] break-all">{f}</span>
+            <button
+              onClick={() => row.run(f)}
+              disabled={busy !== null}
+              title={row.label}
+              className="btn btn-ghost btn-sm shrink-0"
+            >
+              {busy === f ? <Loader2 className="animate-spin" /> : <Icon />}
+              {row.label}
+            </button>
           </li>
         ))}
       </ul>

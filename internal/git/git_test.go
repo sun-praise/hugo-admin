@@ -183,8 +183,151 @@ func TestCommitNothing(t *testing.T) {
 	// 先推掉所有改动？直接在干净仓库上 commit
 	exec.Command("git", "-C", repoDir, "add", "-A").Run()
 	exec.Command("git", "-C", repoDir, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-m", "clean").Run()
-	ok, msg := svc.Commit("empty")
-	if ok || msg != "没有需要提交的改动" {
-		t.Fatalf("commit = %v %q", ok, msg)
+	ok, hash, msg := svc.Commit("empty")
+	if ok || hash != "" || msg != "没有需要提交的改动" {
+		t.Fatalf("commit = %v %q %q", ok, hash, msg)
+	}
+}
+
+func TestCommitNothingStaged(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	svc, _ := New(repoDir, nil)
+	// 初始 d.md 已暂存；清空暂存区但保留 b.md / c.md 的工作区改动
+	if ok, msg := svc.UnstageAll(); !ok {
+		t.Fatalf("unstage all = %q", msg)
+	}
+	// git 对这种情况的提示打在 stdout（"no changes added to commit"），stderr 为空
+	ok, hash, msg := svc.Commit("x")
+	if ok || hash != "" || msg != "暂存区为空，请先暂存要提交的文件" {
+		t.Fatalf("commit = %v %q %q", ok, hash, msg)
+	}
+}
+
+func TestCommitStaged(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	svc, _ := New(repoDir, nil)
+
+	ok, hash, msg := svc.Commit("feat: 只提交已暂存")
+	if !ok || msg != "提交成功: feat: 只提交已暂存" {
+		t.Fatalf("commit = %v %q %q", ok, hash, msg)
+	}
+	if len(hash) != 40 {
+		t.Fatalf("hash = %q", hash)
+	}
+	out, _ := exec.Command("git", "-C", repoDir, "rev-parse", "HEAD").Output()
+	if strings.TrimSpace(string(out)) != hash {
+		t.Fatalf("HEAD = %q, hash = %q", out, hash)
+	}
+	// 只有已暂存的 d.md 进了提交；b.md 的修改与未跟踪的 c.md 仍留在工作区
+	st := svc.GetStatus()
+	if fmt.Sprint(st["staged"]) != "[]" || fmt.Sprint(st["untracked"]) != "[content/post/c.md]" {
+		t.Fatalf("status after commit = %#v", st)
+	}
+	numstat, _ := exec.Command("git", "-C", repoDir, "show", "--numstat", "--format=", "HEAD").Output()
+	if !strings.Contains(string(numstat), "content/post/d.md") || strings.Contains(string(numstat), "content/post/b.md") {
+		t.Fatalf("HEAD numstat = %q", numstat)
+	}
+}
+
+func TestStageUnstage(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	svc, _ := New(repoDir, nil)
+
+	if ok, msg := svc.Stage(nil); ok || msg != "没有指定要暂存的文件" {
+		t.Fatalf("stage 空 = %v %q", ok, msg)
+	}
+	if ok, msg := svc.Stage([]string{"content/post/c.md"}); !ok {
+		t.Fatalf("stage c.md = %v %q", ok, msg)
+	}
+	if ok, msg := svc.Unstage([]string{"content/post/d.md"}); !ok {
+		t.Fatalf("unstage d.md = %v %q", ok, msg)
+	}
+	st := svc.GetStatus()
+	if fmt.Sprint(st["staged"]) != "[content/post/c.md]" {
+		t.Fatalf("staged = %#v", st["staged"])
+	}
+	// 取消暂存不丢改动：d.md 回到未跟踪，b.md 的修改仍在
+	if fmt.Sprint(st["untracked"]) != "[content/post/d.md]" {
+		t.Fatalf("untracked = %#v", st["untracked"])
+	}
+
+	// 不存在的路径 / 仓库外路径由 git 拒绝
+	if ok, _ := svc.Stage([]string{"nope/xyz.md"}); ok {
+		t.Fatal("不存在的路径不应暂存成功")
+	}
+	if ok, _ := svc.Stage([]string{"../../outside.md"}); ok {
+		t.Fatal("仓库外路径不应暂存成功")
+	}
+
+	if ok, msg := svc.UnstageAll(); !ok {
+		t.Fatalf("unstage all = %q", msg)
+	}
+	st = svc.GetStatus()
+	if fmt.Sprint(st["staged"]) != "[]" || st["has_changes"] != true {
+		t.Fatalf("unstage all 后 status = %#v", st)
+	}
+}
+
+func TestUnstageRenameEntry(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	svc, _ := New(repoDir, nil)
+	if out, err := exec.Command("git", "-C", repoDir, "mv", "content/post/a.md", "content/post/renamed.md").CombinedOutput(); err != nil {
+		t.Fatalf("git mv: %v\n%s", err, out)
+	}
+	st := svc.GetStatus()
+	if got := fmt.Sprint(st["staged"]); !strings.Contains(got, "content/post/a.md -> content/post/renamed.md") {
+		t.Fatalf("staged = %s", got)
+	}
+	// 用 status 返回的 "old -> new" 条目取消暂存：两侧都应退出暂存区
+	if ok, msg := svc.Unstage([]string{"content/post/a.md -> content/post/renamed.md"}); !ok {
+		t.Fatalf("unstage rename = %q", msg)
+	}
+	st = svc.GetStatus()
+	if got := fmt.Sprint(st["staged"]); strings.Contains(got, "renamed.md") {
+		t.Fatalf("重命名仍在暂存区: %s", got)
+	}
+	if got := fmt.Sprint(st["untracked"]); !strings.Contains(got, "content/post/renamed.md") {
+		t.Fatalf("untracked = %s", got)
+	}
+}
+
+func TestStatusChinesePathRoundTrip(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	name := "content/post/你好 世界.md"
+	if err := os.WriteFile(filepath.Join(repoDir, name), []byte("中文\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ := New(repoDir, nil)
+	st := svc.GetStatus()
+	got := fmt.Sprint(st["untracked"])
+	if !strings.Contains(got, name) || strings.Contains(got, `\344`) {
+		t.Fatalf("untracked 应含原样中文路径: %s", got)
+	}
+	// status 返回的条目可直接回传给 add
+	if ok, msg := svc.Stage([]string{name}); !ok {
+		t.Fatalf("stage 中文路径 = %q", msg)
+	}
+	if got := fmt.Sprint(svc.GetStatus()["staged"]); !strings.Contains(got, name) {
+		t.Fatalf("staged = %s", got)
+	}
+}
+
+func TestPathspecs(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+	}{
+		{[]string{"a.md"}, "[a.md]"},
+		{[]string{"old.md -> new.md"}, "[old.md new.md]"},
+		{[]string{`"old name.md" -> "new name.md"`}, "[old name.md new name.md]"},
+		{[]string{`"with \"quote\".md"`}, `[with "quote".md]`},
+		{[]string{`"ctrl\ttab.md"`}, "[ctrl\ttab.md]"},
+		{[]string{`"\344\275\240.md"`}, "[你.md]"},
+		{[]string{""}, "[]"},
+	}
+	for _, c := range cases {
+		if got := fmt.Sprint(pathspecs(c.in)); got != c.want {
+			t.Errorf("pathspecs(%q) = %s, want %s", c.in, got, c.want)
+		}
 	}
 }
