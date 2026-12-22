@@ -180,7 +180,7 @@ func TestMCPEndToEndBearer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 7 {
+	if len(tools.Tools) != 9 {
 		t.Fatalf("tools = %d: %v", len(tools.Tools), tools.Tools)
 	}
 
@@ -202,6 +202,35 @@ func TestMCPEndToEndBearer(t *testing.T) {
 		t.Fatalf("read_post = %v", read)
 	}
 
+	// 新建文章 → 写入正文与 frontmatter → 后续与既有改动一起提交
+	createRes, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "create_post", Arguments: map[string]any{"title": "E2E 新文章"},
+	})
+	created := structured(t, "create_post", createRes, err)
+	newPath, _ := created["path"].(string)
+	newGitPath := "content/" + newPath
+	if newPath == "" || !strings.HasPrefix(newPath, "post/") {
+		t.Fatalf("create_post = %v", created)
+	}
+	saveRes, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "save_post", Arguments: map[string]any{
+			"path":        newPath,
+			"frontmatter": map[string]any{"title": "E2E 新文章", "draft": true},
+			"content":     "e2e body\n",
+		},
+	})
+	saved := structured(t, "save_post", saveRes, err)
+	if saved["path"] != newPath || saved["mtime"] == nil {
+		t.Fatalf("save_post = %v", saved)
+	}
+	readBackRes, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "read_post", Arguments: map[string]any{"path": newPath},
+	})
+	readBack := structured(t, "read_post", readBackRes, err)
+	if readBack["content"] != "e2e body" {
+		t.Fatalf("新建文章内容 = %v", readBack)
+	}
+
 	// 改完文章后直接出 commit：这正是 MCP 提交能力要覆盖的场景
 	if err := os.WriteFile(filepath.Join(repo, "content/post/a.md"), []byte("---\ntitle: A\n---\na changed\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -212,9 +241,14 @@ func TestMCPEndToEndBearer(t *testing.T) {
 		t.Fatalf("git_status = %v", st)
 	}
 	commitRes, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
-		Name: "git_commit", Arguments: map[string]any{"message": "content: 修改 a", "paths": []any{"content/post/a.md"}},
+		Name: "git_commit", Arguments: map[string]any{
+			"message": "content: 修改 a 并新增文章", "paths": []any{"content/post/a.md", newGitPath},
+		},
 	})
 	commit := structured(t, "git_commit", commitRes, err)
+	if files, _ := commit["files"].([]any); len(files) != 2 {
+		t.Fatalf("git_commit files = %v", commit["files"])
+	}
 	head, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +258,7 @@ func TestMCPEndToEndBearer(t *testing.T) {
 		t.Fatalf("hash = %v，HEAD = %s", commit["hash"], head)
 	}
 	subject, _ := exec.Command("git", "-C", repo, "log", "-1", "--format=%s").Output()
-	if string(subject) != "content: 修改 a\n" {
+	if string(subject) != "content: 修改 a 并新增文章\n" {
 		t.Fatalf("提交信息 = %q", subject)
 	}
 
@@ -245,7 +279,7 @@ func TestMCPEndToEndSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 7 {
+	if len(tools.Tools) != 9 {
 		t.Fatalf("tools = %d", len(tools.Tools))
 	}
 }

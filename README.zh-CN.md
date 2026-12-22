@@ -93,11 +93,11 @@ docker run -p 5050:5050 -v ~/.hugo-admin:/root/.hugo-admin -v ~/.hugo-admin/data
 ## MCP 服务端
 
 hugo-admin 内置 MCP（Model Context Protocol）服务端，Claude Code 这类 agent 可以直接操作博客：
-搜索和读取文章、查看 git 改动、起草提交信息并提交。
+搜索和读取文章、新建和修改文章、查看 git 改动、起草提交信息并提交。
 
 - **端点**：`POST /api/mcp`（Streamable HTTP，无状态）
 - **鉴权**：与管理 API 同一套——`Authorization: Bearer <API token>`（设置 → 常规设置 → 「API 访问」生成，或配置 `API_TOKEN`），或浏览器登录态
-- **工具**：`search_posts`、`read_post`、`git_status`、`git_log`、`git_diff`、`git_commit`（暂存并提交，不推送）、`git_push`（推送，通常会触发站点部署）；
+- **工具**：`search_posts`、`read_post`、`create_post`（新建文章骨架，不覆盖已有文章）、`save_post`（写入正文与 frontmatter，支持 `expected_mtime` 乐观锁与 `force`）、`git_status`、`git_log`、`git_diff`、`git_commit`（暂存并提交，不推送）、`git_push`（推送，通常会触发站点部署）；
   另有 `git_commit_message` prompt，按当前改动起草提交信息
 
 ```bash

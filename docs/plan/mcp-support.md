@@ -60,6 +60,7 @@
 | prompt `git_commit_message` | — | 把当前改动喂给模型，让它起草提交信息 |
 
 非目标（本次不做）：文章写入 / 创建工具、由服务端自动生成提交信息、前端设置页改动、OAuth。
+（文章创建 / 保存工具已在 2026-12-22 的跟进中补上，见文末「跟进：文章创建与保存」。）
 
 ## 开源参照
 
@@ -80,7 +81,7 @@
 - [x] T1 需求落档（本文件）
 - [x] T2 `go.mod`：引入 go-sdk v1.9.1，go 指令升到 1.25.0
 - [x] T3 `internal/git`：新增 `CurrentBranch` / `Diff` / `CommitChanges`（含单元测试）
-- [x] T4 `internal/mcpsrv`：服务端组装、7 个工具、`git_commit_message` prompt（含测试）
+- [x] T4 `internal/mcpsrv`：服务端组装、7 个工具（初版）、`git_commit_message` prompt（含测试）
 - [x] T5 `internal/httpapi`：挂载 `/api/mcp`，走现有鉴权守卫（含端到端测试）
 - [x] T6 `README.md` + `README.zh-CN.md`：功能、技术栈、配置表补充 MCP
 - [x] T7 `docs/MCP.md` 接入指南 + mkdocs 导航
@@ -120,7 +121,7 @@
 
 1. 未带 token POST `/api/mcp` → 401
 2. `initialize`：server=hugo-admin，version=3.2.0，protocol=2026-07-28
-3. `tools/list`：7 个工具
+3. `tools/list`：7 个工具（初版）
 4. `search_posts`（带 `path` 与 `git_path`）→ `read_post` → 改文章文件
 5. `git_status` → `git_diff` → `git_log` → `git_commit`（hash 与 `git rev-parse HEAD` 一致）
 6. `prompts/get git_commit_message` 返回带改动与最近提交的提示词
@@ -128,7 +129,7 @@
 
 结论：SMOKE OK。
 
-### 评审意见处理（PR #202，rs/review CONDITIONAL MERGE）
+### 初版评审意见处理（PR #202，rs/review CONDITIONAL MERGE）
 
 | 意见 | 级别 | 处理 |
 |---|---|---|
@@ -141,5 +142,76 @@
 
 ### 未做
 
-- 没有用 Claude Code CLI 本体实测（只用同协议的 SDK 客户端验证）；实测命令见 `docs/MCP.md`，接入后 `/mcp` 应显示 7 个工具。
+- 没有用 Claude Code CLI 本体实测（只用同协议的 SDK 客户端验证）；实测命令见 `docs/MCP.md`，接入后 `/mcp` 应显示 9 个工具（初版为 7 个）。
 - 未部署、未合并 PR（合并由人工执行）。
+
+## 跟进：文章创建与保存（2026-12-22）
+
+需求原话（svtter）：
+
+> 可以通过mcp创建新的文章吗
+>
+> 需要的。这个能力创建 pr 加上把。
+
+| 编号 | 需求 | 出处 |
+|---|---|---|
+| R5 | MCP 支持新建文章与保存（修改）文章 | 「可以通过mcp创建新的文章吗」 |
+| R6 | 补上该能力并开 PR | 「这个能力创建 pr 加上把」 |
+
+新增工具：
+
+| 工具 | 读写 | 说明 |
+|---|---|---|
+| `create_post` | 写 | 复用 `posts.CreatePost` 新建文章骨架（`content/post/<日期>-<slug>/index.md`），同名已存在时报错不覆盖；返回 `path` / `git_path` |
+| `save_post` | 写 | 复用 `posts.SaveFile` 写入/更新文章：`path`、`content`、可选 `frontmatter` / `expected_mtime` / `force`；乐观锁冲突报错并提示先 `read_post` 或 `force=true`；返回 `path` / `git_path` / `mtime` |
+
+设计要点：
+
+- `read_post` 新增数值字段 `mtime`，与 `save_post` 返回的 `mtime` 一起供 `expected_mtime` 乐观锁使用（原 `modified_at` 只精确到秒）。
+- `save_post` 标 `destructiveHint: true`（可能覆盖已有内容）；`create_post` 为纯新增，标 `false`。
+- 复用 REST 既有语义与 `internal/posts` 实现；「同名文章不覆盖」下沉到 `posts.CreatePost`（`O_EXCL` 原子创建，REST 返回 409），标题用 YAML 编码，MCP 层拒绝空标题与含换行标题、错误文本去绝对路径，并补符号链接越界测试。
+- `save_post` 在目标已有 frontmatter 而调用方未传 `frontmatter` 时报错，避免把 title/date/draft 等字段静默抹掉；传 `{}` 显式清空。
+- `docs/MCP.md`、README（中英文）、CHANGELOG 同步更新。
+
+任务清单：
+
+- [x] F1 需求落档（本节）
+- [x] F2 `internal/mcpsrv`：新增 `create_post` / `save_post`，`read_post` 补 `mtime`（含测试）
+- [x] F3 `internal/httpapi`：端到端测试覆盖 create_post → save_post → git_commit，工具数更新为 9
+- [x] F4 `docs/MCP.md`、README（中英文）、CHANGELOG 更新
+- [x] F5 全量验证并开 PR（合并由人工执行）
+
+### 跟进验证记录（2026-12-22）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 全量测试（与 CI `test.yml` 同命令） | `GOTOOLCHAIN=go1.26.12 go test -race -coverpkg=./internal/...,./cmd/... ./...` | 全部通过 |
+| 最低 Go 版本构建与静态检查 | `GOTOOLCHAIN=go1.25.0 go build ./... && go vet ./...` | 通过 |
+| 格式 | `gofmt -l internal/ cmd/` | 无输出 |
+| pre-commit | `pre-commit run --files <改动文件>` | 全部通过 |
+| 文档站 | `mkdocs build --strict -d /tmp/hugo-admin-mkdocs-write` | 通过 |
+
+评审修复后复跑（2026-12-22）：上述全量测试、Go 1.25 构建与 vet、gofmt、pre-commit、mkdocs strict 再次全部通过。
+
+真实二进制冒烟（2026-12-22，`/tmp/hugo-admin-mcp-smoke`，复用初版脚本并扩展）：
+
+1. `tools/list`：9 个工具（含 `create_post`、`save_post`）
+2. `create_post`（标题「冒烟新文章」）→ 返回 `post/2026-12-22-冒烟新文章/index.md` 与仓库相对 `git_path`
+3. `save_post` 写入 frontmatter 与正文 → `read_post` 读回一致
+4. 省略 `frontmatter` 保存已有文章 → isError「目标文章已有 frontmatter」；传过期 `expected_mtime` → isError「文件已被其他人修改」；`force=true` 覆盖成功
+5. 改既有文章文件 → `git_status` / `git_diff` / `git_commit` 同时提交修改与新建文件（2 个文件，hash 与 `git rev-parse HEAD` 一致）
+6. `git_commit_message` prompt 正常返回
+
+结论：SMOKE OK。
+
+### 跟进评审意见处理（PR #203，rs/review CONDITIONAL MERGE）
+
+| 意见 | 级别 | 处理 |
+|---|---|---|
+| `save_post` 未传 `frontmatter` 时整文件覆盖，会把既有 frontmatter（含 `draft: true`）抹掉 | should-fix | 目标已有非空 frontmatter 且未传 `frontmatter` 时直接报错并指引传入 `read_post` 的 `frontmatter` 或 `frontmatter: {}` 显式清空；测试覆盖报错不改文件与 `{}` 清空 |
+| `create_post` 防覆盖只在 MCP 层 `os.Stat` + `WriteFile`，非原子，且 REST 仍覆盖同名文章 | should-fix | 下沉到 `posts.CreatePost`：`os.OpenFile(..., O_CREATE\|O_EXCL)` 原子失败，导出 `ErrPostExists` 前缀；MCP 去掉自拼路径检查，HTTP 重复创建返回 409；`posts` 与 `httpapi` 各补测试 |
+| 冲突错误回传 `CurrentMTime`，模型可立刻重试绕过乐观锁 | nit | 冲突错误不再给出当前 mtime，仅提示先 `read_post` 或向用户确认后 `force=true` |
+| `CreatePost` 裸拼 YAML title，特殊字符生成非法 frontmatter | nit | 标题经 `yaml.Marshal` 编码，补 `A: B #c` 往返测试（posts 与 MCP 两层） |
+| `TestCreatePostTool` 另取 `time.Now()` 跨午夜可能偶发失败 | nit | 改为断言前缀、长度与 slug 后缀，不写死日期 |
+| `save_post`「返回新的 `path`」措辞误导 | nit | 文档与工具描述改为「返回 `path`、`git_path` 与 `mtime`」 |
+| `docs/plan/mcp-support.md` 中 7 个工具未标「初版」 | nit | 两处补「（初版）」 |

@@ -252,6 +252,26 @@ func TestCreatePost(t *testing.T) {
 	if !strings.Contains(text, "date: 20") || !strings.HasSuffix(strings.SplitN(strings.Split(text, "date: ")[1], "\n", 2)[0], "+08:00") {
 		t.Fatalf("date 格式错误:\n%s", text)
 	}
+
+	// 同名文章再次创建原子失败，不覆盖已有内容
+	writeFile(t, filepath.Join(dir, filepath.FromSlash(rel)), "已写好的内容\n")
+	ok, msg := CreatePost(dir, "我的 Go 文章!")
+	if ok || !strings.HasPrefix(msg, ErrPostExists) || !strings.Contains(msg, rel) {
+		t.Fatalf("重复创建 = %v, %q；应失败并带 %q", ok, msg, ErrPostExists)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel))); string(data) != "已写好的内容\n" {
+		t.Fatalf("重复创建不应覆盖已有文件: %q", data)
+	}
+
+	// 含 YAML 特殊字符的标题也能生成合法 frontmatter 并在读取时还原
+	ok, special := CreatePost(dir, "A: B #c")
+	if !ok {
+		t.Fatalf("特殊标题创建失败: %s", special)
+	}
+	_, body, fm, _ := ReadFileWithFrontmatter(dir, special)
+	if fm["title"] != "A: B #c" || !strings.Contains(body, "在这里编写你的文章内容") {
+		t.Fatalf("特殊标题读回: fm=%#v body=%q", fm, body)
+	}
 }
 
 func TestSlugifyTitle(t *testing.T) {
