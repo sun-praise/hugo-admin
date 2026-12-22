@@ -341,6 +341,58 @@ func TestSaveGeneratedImage(t *testing.T) {
 	}
 }
 
+func TestStoreGeneratedImage(t *testing.T) {
+	contentDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(contentDir, "post", "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 12, 12, 0, 0, 0, time.UTC)
+	picsDir := filepath.Join(contentDir, "post", "a", "pics")
+
+	// 无上传器 → 本地 pics/
+	ok, rel := StoreGeneratedImage("post/a/index.md", []byte("img"), contentDir, now, nil)
+	if !ok || rel != "pics/cover_"+fmt.Sprint(now.Unix())+".png" {
+		t.Fatalf("ok=%v rel=%q", ok, rel)
+	}
+
+	// 上传器成功 → 用其 URL，不落本地
+	var gotName, gotMime, gotPath string
+	var gotData []byte
+	up := Uploader(func(filename, mimeType, articlePath string, data []byte) (string, bool) {
+		gotName, gotMime, gotPath, gotData = filename, mimeType, articlePath, data
+		return "https://cdn.example.com/x.png", true
+	})
+	later := now.Add(time.Second)
+	ok, rel = StoreGeneratedImage("post/a/index.md", []byte("img2"), contentDir, later, up)
+	if !ok || rel != "https://cdn.example.com/x.png" {
+		t.Fatalf("ok=%v rel=%q（应返回上传器 URL）", ok, rel)
+	}
+	if gotName != "cover_"+fmt.Sprint(later.Unix())+".png" || gotMime != "image/png" ||
+		gotPath != "post/a/index.md" || string(gotData) != "img2" {
+		t.Fatalf("上传器参数 name=%q mime=%q path=%q data=%q", gotName, gotMime, gotPath, gotData)
+	}
+	if _, err := os.Stat(filepath.Join(picsDir, gotName)); !os.IsNotExist(err) {
+		t.Fatalf("走上传器时不应落本地: %v", err)
+	}
+
+	// 上传器失败或返回空 URL → 回退本地
+	fallbacks := []Uploader{
+		func(string, string, string, []byte) (string, bool) { return "", false },
+		func(string, string, string, []byte) (string, bool) { return "", true },
+	}
+	for i, up := range fallbacks {
+		at := now.Add(time.Duration(2+i) * time.Second)
+		want := "pics/cover_" + fmt.Sprint(at.Unix())+".png"
+		ok, rel = StoreGeneratedImage("post/a/index.md", []byte("img3"), contentDir, at, up)
+		if !ok || rel != want {
+			t.Fatalf("fallback[%d]: ok=%v rel=%q want %q", i, ok, rel, want)
+		}
+		if b, err := os.ReadFile(filepath.Join(picsDir, filepath.Base(want))); err != nil || string(b) != "img3" {
+			t.Fatalf("fallback[%d] 本地文件: %q %v", i, b, err)
+		}
+	}
+}
+
 func TestHashStringAndMin(t *testing.T) {
 	if hashString("a") == hashString("b") {
 		t.Fatal("不同输入应有不同哈希")

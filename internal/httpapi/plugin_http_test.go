@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
@@ -19,6 +20,13 @@ import (
 
 // newPluginTestServer 构建真 testplugin 二进制并注入 manager。
 func newPluginTestServer(t *testing.T) (*httptest.Server, *plugin.Manager) {
+	srv, mgr, _ := newPluginTestServerWithDir(t)
+	return srv, mgr
+}
+
+// newPluginTestServerWithDir 同 newPluginTestServer，额外返回 contentDir
+// 供断言本地文件是否落盘。
+func newPluginTestServerWithDir(t *testing.T) (*httptest.Server, *plugin.Manager, string) {
 	t.Helper()
 	base := t.TempDir()
 	pluginDir := filepath.Join(base, "plugins", "test-plugin")
@@ -52,7 +60,7 @@ tts_generation = true
 	os.MkdirAll(filepath.Join(contentDir, "post"), 0o755)
 	os.WriteFile(filepath.Join(contentDir, "post", "a.md"), []byte("# A\n"), 0o644)
 	ts := newTestServerOpts(t, contentDir, Options{Plugins: mgr})
-	return ts, mgr
+	return ts, mgr, contentDir
 }
 
 func TestPluginEndpoints(t *testing.T) {
@@ -130,6 +138,65 @@ func TestImageUploadViaPluginCDN(t *testing.T) {
 	status, body2 := doJSON(t, client, "DELETE", base+"/api/plugins/test-plugin/image/img-x", nil)
 	if status != 200 || body2["message"] != "deleted img-x" {
 		t.Fatalf("image delete = %d %#v", status, body2)
+	}
+}
+
+// 插件上传失败 → 回退本地保存，且文件内容完整（reader 已被插件消费，
+// 回退前必须 rewind，否则存出 0 字节文件）。
+func TestImageUploadPluginFailFallsBackToLocal(t *testing.T) {
+	srv, _, contentDir := newPluginTestServerWithDir(t)
+	base := srv.URL
+	client := newLoggedClient(t, base)
+
+	payload := bytes.Repeat([]byte{7}, 300*1024) // 跨多个 64KiB chunk
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "fail-cover.png")
+	fw.Write(payload)
+	mw.WriteField("article_path", "post/a.md")
+	mw.Close()
+
+	resp, err := client.Post(base+"/api/image/upload", mw.FormDataContentType(), &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if body["success"] != true || body["url"] != "pics/fail-cover.png" {
+		t.Fatalf("插件失败应回退本地: %#v", body)
+	}
+	saved, err := os.ReadFile(filepath.Join(contentDir, "post", "pics", "fail-cover.png"))
+	if err != nil || !bytes.Equal(saved, payload) {
+		t.Fatalf("回退落盘内容不完整: len=%d err=%v", len(saved), err)
+	}
+}
+
+// AI 生成封面与手动上传同一条路：有 image_upload 插件时 URL 来自插件（CDN），
+// 不再写本地 pics/（文章仓库通常忽略 pics/，本地封面部署后会 404）。
+func TestImageGenCoverViaPluginCDN(t *testing.T) {
+	const dataURL = "data:image/png;base64," + "ZmFrZS1wbmctYnl0ZXM="
+	overrideCoverEndpoint(t, coverEndpointSrv(t, fmt.Sprintf(
+		`{"choices":[{"message":{"images":[{"type":"image_url","image_url":{"url":%q}}]}}]}`, dataURL), 0))
+	t.Setenv("OPENROUTER_API_KEY", "test-key")
+	t.Setenv("IMAGE_GEN_MODEL", "")
+
+	srv, _, contentDir := newPluginTestServerWithDir(t)
+	base := srv.URL
+	client := newLoggedClient(t, base)
+
+	status, body := doJSON(t, client, "POST", base+"/api/image/generate-cover", map[string]any{
+		"article_path": "post/a.md", "title": "T", "description": "D", "content": "C",
+	})
+	if status != 200 || body["success"] != true {
+		t.Fatalf("生成: %d %#v", status, body)
+	}
+	url, _ := body["url"].(string)
+	if !strings.HasPrefix(url, "https://cdn.test-plugin.example.com/cover_") {
+		t.Fatalf("url = %q（应走插件 CDN）", url)
+	}
+	if _, err := os.Stat(filepath.Join(contentDir, "post", "pics")); !os.IsNotExist(err) {
+		t.Fatalf("插件上传成功后不应写本地 pics/: %v", err)
 	}
 }
 

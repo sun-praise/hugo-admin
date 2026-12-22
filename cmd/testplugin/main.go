@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"google.golang.org/grpc"
@@ -61,6 +62,13 @@ func (s *server) Upload(stream pb.ImageUploader_UploadServer) error {
 			filename = chunk.Filename
 		}
 		if chunk.IsLast {
+			// 文件名含 "fail" 时模拟上游失败，供宿主回退本地保存的路径测试
+			if strings.Contains(filename, "fail") {
+				return stream.SendAndClose(&pb.ImageUploadResponse{
+					Success: false,
+					Message: "simulated upstream failure",
+				})
+			}
 			return stream.SendAndClose(&pb.ImageUploadResponse{
 				Success: true,
 				Url:     "https://cdn.test-plugin.example.com/" + filename,

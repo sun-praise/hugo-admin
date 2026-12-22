@@ -72,7 +72,7 @@ func (s *Server) handleImageGenCover(w http.ResponseWriter, r *http.Request) {
 	}
 	imageBytes, _ := result.([]byte)
 
-	saveOK, saveResult := aigen.SaveGeneratedImage(articlePath, imageBytes, s.cfg.ContentDir, time.Now())
+	saveOK, saveResult := aigen.StoreGeneratedImage(articlePath, imageBytes, s.cfg.ContentDir, time.Now(), s.uploadGeneratedImage)
 	if !saveOK {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"success": false, "message": saveResult})
@@ -141,6 +141,7 @@ func (s *Server) handleArticleImport(w http.ResponseWriter, r *http.Request) {
 	imgCfg := importsvc.ImageCfg{
 		APIKey: os.Getenv("OPENROUTER_API_KEY"),
 		Model:  os.Getenv("IMAGE_GEN_MODEL"),
+		Upload: s.uploadGeneratedImage,
 	}
 	eventScope := util.NewOperationID()
 
@@ -210,6 +211,7 @@ func (s *Server) handleArticleImportJSON(w http.ResponseWriter, r *http.Request)
 	imgCfg := importsvc.ImageCfg{
 		APIKey: os.Getenv("OPENROUTER_API_KEY"),
 		Model:  os.Getenv("IMAGE_GEN_MODEL"),
+		Upload: s.uploadGeneratedImage,
 	}
 
 	result := importsvc.Import(s.cfg.ContentDir, filename, []byte(content), title,
