@@ -230,6 +230,33 @@ export async function pushGit(
   return post<PushResponse>('/api/git/push', body);
 }
 
+// ============ Git 暂存与提交 ============
+
+export interface GitIndexResponse {
+  success: boolean;
+  message: string;
+}
+
+export interface CommitResponse extends GitIndexResponse {
+  /** 新提交的完整 hash，失败时为空字符串 */
+  hash: string;
+}
+
+/** 暂存文件：传 ``files`` 只暂存这些条目（status 返回的路径），否则暂存全部改动（``git add -A``）。 */
+export async function stageGit(files?: string[]): Promise<GitIndexResponse> {
+  return post<GitIndexResponse>('/api/git/stage', files ? { files } : { all: true });
+}
+
+/** 取消暂存：传 ``files`` 只把这些条目移出暂存区，否则清空整个暂存区；工作区文件不变。 */
+export async function unstageGit(files?: string[]): Promise<GitIndexResponse> {
+  return post<GitIndexResponse>('/api/git/unstage', files ? { files } : { all: true });
+}
+
+/** 提交已暂存的内容（不 add、不 push）。``message`` 留空由后端使用时间戳默认消息。 */
+export async function commitGit(message: string): Promise<CommitResponse> {
+  return post<CommitResponse>('/api/git/commit', { message });
+}
+
 // ============ 认证 ============
 
 export interface AuthUser {

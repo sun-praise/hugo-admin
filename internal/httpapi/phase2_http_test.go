@@ -317,6 +317,9 @@ func TestGitHandlersWithoutServices(t *testing.T) {
 		{"GET", "/api/git/status"},
 		{"GET", "/api/git/commits"},
 		{"GET", "/api/git/pushes"},
+		{"POST", "/api/git/stage"},
+		{"POST", "/api/git/unstage"},
+		{"POST", "/api/git/commit"},
 	} {
 		req, _ := http.NewRequest(tc.method, ts.URL+tc.path, nil)
 		resp, err := client.Do(req)

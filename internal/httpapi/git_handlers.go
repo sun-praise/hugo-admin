@@ -112,6 +112,103 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// gitIndexBody 是 stage / unstage 共用的请求体：all 优先，否则 files 不能为空。
+type gitIndexBody struct {
+	All   bool
+	Files []string
+}
+
+// gitIndexRequest 解析 stage / unstage 请求。服务不可用 / 非仓库 / 参数缺失时
+// 已写出响应，返回 svc == nil。
+func (s *Server) gitIndexRequest(w http.ResponseWriter, r *http.Request) (*git.Service, gitIndexBody) {
+	svc := s.gitOrUnavailable(w)
+	if svc == nil {
+		return nil, gitIndexBody{}
+	}
+	var body gitIndexBody
+	data := jsonDict(r)
+	body.All, _ = data["all"].(bool)
+	if raw, ok := data["files"].([]any); ok {
+		for _, item := range raw {
+			if p, _ := item.(string); p != "" {
+				body.Files = append(body.Files, p)
+			}
+		}
+	}
+	if !svc.IsGitRepo() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"success": false, "message": "当前目录不是有效的 git 仓库",
+		})
+		return nil, gitIndexBody{}
+	}
+	if !body.All && len(body.Files) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"success": false, "message": "缺少要操作的文件",
+		})
+		return nil, gitIndexBody{}
+	}
+	return svc, body
+}
+
+// writeGitResult 写 git 写操作结果：失败 400（对齐 push 端点），extra 并入响应体。
+func writeGitResult(w http.ResponseWriter, ok bool, message string, extra map[string]any) {
+	status := http.StatusOK
+	if !ok {
+		status = http.StatusBadRequest
+	}
+	body := map[string]any{"success": ok, "message": message}
+	for k, v := range extra {
+		body[k] = v
+	}
+	writeJSON(w, status, body)
+}
+
+// POST /api/git/stage {all?: bool, files?: string[]}
+// 对应 git add：all 为整个工作区（add -A），否则只暂存 files（status 返回的条目）。
+func (s *Server) handleGitStage(w http.ResponseWriter, r *http.Request) {
+	svc, body := s.gitIndexRequest(w, r)
+	if svc == nil {
+		return
+	}
+	var ok bool
+	var message string
+	if body.All {
+		ok, message = svc.AddAll()
+	} else {
+		ok, message = svc.Stage(body.Files)
+	}
+	writeGitResult(w, ok, message, nil)
+}
+
+// POST /api/git/unstage {all?: bool, files?: string[]}
+// 对应 git reset（mixed）：all 清空暂存区，否则只把 files 移出暂存区；工作区不变。
+func (s *Server) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
+	svc, body := s.gitIndexRequest(w, r)
+	if svc == nil {
+		return
+	}
+	var ok bool
+	var message string
+	if body.All {
+		ok, message = svc.UnstageAll()
+	} else {
+		ok, message = svc.Unstage(body.Files)
+	}
+	writeGitResult(w, ok, message, nil)
+}
+
+// POST /api/git/commit {message?}
+// 只提交已暂存内容，不 add 不 push；成功时 hash 为新提交。
+func (s *Server) handleGitCommit(w http.ResponseWriter, r *http.Request) {
+	svc := s.gitOrUnavailable(w)
+	if svc == nil {
+		return
+	}
+	message, _ := jsonDict(r)["message"].(string)
+	ok, hash, msg := svc.Commit(message)
+	writeGitResult(w, ok, msg, map[string]any{"hash": hash})
+}
+
 // POST /api/publish/system {message?}
 func (s *Server) handlePublishSystem(w http.ResponseWriter, r *http.Request) {
 	svc := s.gitOrUnavailable(w)

@@ -1,4 +1,4 @@
-// Package git 封装 Hugo 仓库的 git 操作：status/commits/push/publish_system，
+// Package git 封装 Hugo 仓库的 git 操作：status/stage/unstage/commit/commits/push/publish_system，
 // 以及面向 MCP 工具的 diff 与「暂存并提交」（见 commit.go）。
 // 行为逐条对齐 services/git_service.py（shell out 到 git 命令）。
 package git
@@ -61,6 +61,7 @@ func (s *Service) IsGitRepo() bool {
 }
 
 // GetStatus 对齐 get_status：porcelain 输出解析为 staged/unstaged/untracked。
+// 关闭 core.quotePath：非 ASCII 路径（中文文件名）原样输出，条目可直接回传给 Stage/Unstage。
 func (s *Service) GetStatus() map[string]any {
 	if !s.IsGitRepo() {
 		return map[string]any{
@@ -69,7 +70,7 @@ func (s *Service) GetStatus() map[string]any {
 			"message":     "当前目录不是有效的 git 仓库",
 		}
 	}
-	ok, stdout, stderr := s.runGit(true, "status", "--porcelain")
+	ok, stdout, stderr := s.runGit(true, "-c", "core.quotePath=false", "status", "--porcelain")
 	if !ok {
 		return map[string]any{
 			"success":     false,
@@ -122,25 +123,140 @@ func (s *Service) addAll() (bool, string) {
 	return false, fmt.Sprintf("添加文件失败: %s", stderr)
 }
 
-// Commit 对齐 commit：nil 消息用时间戳默认值，"nothing to commit" 特判。
-func (s *Service) Commit(message string) (bool, string) {
+// Commit 对齐 commit：nil 消息用时间戳默认值，只提交已暂存内容。
+// 返回 ok、新提交 hash（失败为空）、提示消息。
+func (s *Service) Commit(message string) (bool, string, string) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.commit(message)
 }
 
-func (s *Service) commit(message string) (bool, string) {
+func (s *Service) commit(message string) (bool, string, string) {
 	if message == "" {
 		message = "Update blog content - " + time.Now().Format("2006-01-02 15:04:05")
 	}
 	ok, stdout, stderr := s.runGit(true, "commit", "-m", message)
 	if ok {
-		return true, fmt.Sprintf("提交成功: %s", message)
+		hash, _ := s.headHash()
+		return true, hash, fmt.Sprintf("提交成功: %s", message)
 	}
-	if strings.Contains(stderr, "nothing to commit") || strings.Contains(stdout, "nothing to commit") {
-		return false, "没有需要提交的改动"
+	// 空提交的提示打在 stdout（stderr 为空），三种文案按暂存区 / 工作区状态区分
+	out := stdout + stderr
+	switch {
+	case strings.Contains(out, "nothing added to commit"), strings.Contains(out, "no changes added to commit"):
+		return false, "", "暂存区为空，请先暂存要提交的文件"
+	case strings.Contains(out, "nothing to commit"):
+		return false, "", "没有需要提交的改动"
 	}
-	return false, fmt.Sprintf("提交失败: %s", stderr)
+	return false, "", fmt.Sprintf("提交失败: %s", stderr)
+}
+
+// Stage 对应 git add -- <paths>：paths 为 GetStatus 返回的条目，重命名
+// 条目 "old -> new" 两侧都会加入。空列表或路径不合法直接报错。
+func (s *Service) Stage(paths []string) (bool, string) {
+	args, err := cleanRepoPaths(pathspecs(paths))
+	if err != nil {
+		return false, fmt.Sprintf("暂存失败: %s", err)
+	}
+	if len(args) == 0 {
+		return false, "没有指定要暂存的文件"
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	ok, _, stderr := s.runGit(true, append([]string{"add", "--"}, args...)...)
+	if ok {
+		return true, fmt.Sprintf("已暂存 %d 个文件", len(paths))
+	}
+	return false, fmt.Sprintf("暂存失败: %s", strings.TrimSpace(stderr))
+}
+
+// Unstage 对应 git reset -q HEAD -- <paths>：只动暂存区，工作区不变。
+func (s *Service) Unstage(paths []string) (bool, string) {
+	args, err := cleanRepoPaths(pathspecs(paths))
+	if err != nil {
+		return false, fmt.Sprintf("取消暂存失败: %s", err)
+	}
+	if len(args) == 0 {
+		return false, "没有指定要取消暂存的文件"
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	ok, _, stderr := s.runGit(true, append([]string{"reset", "-q", "HEAD", "--"}, args...)...)
+	if ok {
+		return true, fmt.Sprintf("已取消暂存 %d 个文件", len(paths))
+	}
+	return false, fmt.Sprintf("取消暂存失败: %s", strings.TrimSpace(stderr))
+}
+
+// UnstageAll 对应 git reset -q（mixed）：整个暂存区回到 HEAD，工作区不变。
+func (s *Service) UnstageAll() (bool, string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	ok, _, stderr := s.runGit(true, "reset", "-q")
+	if ok {
+		return true, "已取消暂存全部改动"
+	}
+	return false, fmt.Sprintf("取消暂存失败: %s", strings.TrimSpace(stderr))
+}
+
+// pathspecs 把 status 条目还原为仓库路径：重命名条目 "old -> new"
+// 拆成两个路径，被 C 风格引号包裹的路径去掉转义。
+func pathspecs(entries []string) []string {
+	var out []string
+	for _, entry := range entries {
+		for _, p := range strings.Split(entry, " -> ") {
+			if p = unquotePath(p); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// unquotePath 还原 porcelain 对含引号 / 控制字符路径的 C 风格转义
+// （"a\tb" → a<TAB>b，八进制 \nnn 是单字节而非 rune）。
+func unquotePath(p string) string {
+	if len(p) < 2 || p[0] != '"' || p[len(p)-1] != '"' {
+		return p
+	}
+	body := p[1 : len(p)-1]
+	var b []byte
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c != '\\' || i+1 >= len(body) {
+			b = append(b, c)
+			continue
+		}
+		i++
+		switch e := body[i]; e {
+		case 'n':
+			b = append(b, '\n')
+		case 't':
+			b = append(b, '\t')
+		case 'r':
+			b = append(b, '\r')
+		case 'a':
+			b = append(b, '\a')
+		case 'b':
+			b = append(b, '\b')
+		case 'f':
+			b = append(b, '\f')
+		case 'v':
+			b = append(b, '\v')
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			if i+2 < len(body) {
+				if v, err := strconv.ParseUint(body[i:i+3], 8, 8); err == nil {
+					b = append(b, byte(v))
+					i += 2
+					continue
+				}
+			}
+			b = append(b, '\\', e)
+		default:
+			b = append(b, e)
+		}
+	}
+	return string(b)
 }
 
 func (s *Service) remoteHead(remote, branch string) string {
@@ -282,7 +398,7 @@ func (s *Service) PublishSystem(commitMessage string) map[string]any {
 		if !addOK {
 			return
 		}
-		commitOK, commitMsg = s.commit(commitMessage)
+		commitOK, _, commitMsg = s.commit(commitMessage)
 	}()
 	steps["add"] = map[string]any{"success": addOK, "message": addMsg}
 	if !addOK {

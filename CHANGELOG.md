@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - MCP 服务端（`POST /api/mcp`，Streamable HTTP，无状态）：基于官方 `modelcontextprotocol/go-sdk`，把文章搜索/读取与 git 状态、历史、diff、提交、推送给 Claude Code 这类外部 agent。鉴权复用 `/api/*` 守卫（Bearer API token 或会话）。`git_commit` 暂存并提交、返回 commit hash 且不推送，`git_push` 单独触发推送；另有 `git_commit_message` prompt 按当前改动起草提交信息。接入方式见 `docs/MCP.md`，需求与决策记录见 `docs/plan/mcp-support.md`。
 - MCP 写文章工具：`create_post`（新建文章骨架，同日同名已存在时报错不覆盖）与 `save_post`（写入正文与 frontmatter，支持 `expected_mtime` 乐观锁与 `force` 强制覆盖，标记 `destructiveHint`）；`read_post` / `save_post` 返回数值 `mtime` 供乐观锁使用。MCP 至此共 9 个工具，说明见 `docs/MCP.md`。
+- Git 页可以单独创建 commit：状态页每个改动文件旁增加「暂存 / 取消暂存」按钮，分组头可「全部暂存 / 全部取消暂存」，下方新增提交说明框与「提交」按钮（Ctrl / ⌘ + Enter），只提交已暂存内容，不触发 push；提交成功后显示新 commit 的短 hash 并可直接「推送到远程」。后端对应新增 `POST /api/git/stage`、`POST /api/git/unstage`、`POST /api/git/commit`（`{message}` → `{success, message, hash}`）三个接口。
+- `/api/git/status` 改用 `core.quotePath=false`：非 ASCII 路径（如中文文件名）原样返回，之前被 git 转义成 `"\344\275\240.md"` 的条目无法再回传给 `git add`；暂存 / 取消暂存同时支持重命名条目（`old -> new` 两侧一起处理）与被 C 风格转义的路径。
+- Git 状态页把未跟踪文件从未暂存列表里剔除：后端沿用 Python 语义把 `??` 条目同时计入 `unstaged` 与 `untracked`，界面此前会把同一文件显示两次（逻辑抽成 `utils/git.ts` 并配单测）。
+- 暂存区为空时点提交返回明确的「暂存区为空，请先暂存要提交的文件」（`git commit` 对这种情况的提示打在 stdout，此前会得到一条空的「提交失败: 」）。
 
 ### Changed
 - 最低 Go 版本从 1.24 提到 1.25（官方 MCP Go SDK 的要求）；随之升级 `golang.org/x/crypto`、`x/net`、`x/sync`、`x/sys`、`x/text`。
