@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -139,14 +138,11 @@ func (s *Server) createPost(_ context.Context, _ *mcp.CallToolRequest, in create
 	case strings.ContainsAny(title, "\r\n"):
 		return nil, createPostOut{}, errors.New("title 不能包含换行")
 	}
-	// CreatePost 遇到已存在的同日同名目录会直接覆盖 index.md，MCP 层先挡住，
-	// 避免 agent 重复创建时静默覆盖已有文章。
-	relExpected := path.Join("post", time.Now().Format("2006-01-02")+"-"+posts.SlugifyTitle(title), "index.md")
-	if _, err := os.Stat(filepath.Join(s.deps.ContentDir, filepath.FromSlash(relExpected))); err == nil {
-		return nil, createPostOut{}, fmt.Errorf("同名文章已存在: %s；请换一个标题，或用 save_post 编辑现有文章", relExpected)
-	}
 	ok, result := posts.CreatePost(s.deps.ContentDir, title)
 	if !ok {
+		if strings.HasPrefix(result, posts.ErrPostExists) {
+			return nil, createPostOut{}, fmt.Errorf("%s；请换一个标题，或用 save_post 编辑现有文章", s.cleanError(result))
+		}
 		return nil, createPostOut{}, errors.New(s.cleanError(result))
 	}
 	return nil, createPostOut{Path: result, GitPath: s.gitPath(result), Message: "文章创建成功"}, nil
@@ -172,6 +168,16 @@ func (s *Server) savePost(_ context.Context, _ *mcp.CallToolRequest, in savePost
 	if err != nil {
 		return nil, savePostOut{}, err
 	}
+	if in.Frontmatter == nil {
+		// read_post 返回的 content 不含 frontmatter；未显式传 frontmatter 时
+		// SaveFile 会整文件覆盖，把 title/date/tags/draft 全抹掉（草稿会变
+		// 成非草稿）。已有 frontmatter 的文章必须显式传入，或传 {} 明确清空。
+		if ok, _, existing, _ := posts.ReadFileWithFrontmatter(s.deps.ContentDir, rel); ok && len(existing) > 0 {
+			return nil, savePostOut{}, fmt.Errorf(
+				"目标文章已有 frontmatter（%s），未传 frontmatter 会把它整块抹掉：请把 read_post 返回的 frontmatter 一并传入后再保存，或传 frontmatter: {} 显式清空",
+				strings.Join(slices.Sorted(maps.Keys(existing)), "、"))
+		}
+	}
 	var expected *float64
 	if !in.Force {
 		expected = in.ExpectedMtime
@@ -179,8 +185,8 @@ func (s *Server) savePost(_ context.Context, _ *mcp.CallToolRequest, in savePost
 	ok, message, mtime := posts.SaveFile(s.deps.ContentDir, rel, in.Content, in.Frontmatter, expected)
 	if !ok {
 		if conflict, isConflict := message.(posts.ConflictInfo); isConflict {
-			return nil, savePostOut{}, fmt.Errorf("%s（当前 mtime 为 %.6f）：请先用 read_post 读取最新内容再重试，或传 force=true 强制覆盖",
-				conflict.Message, conflict.CurrentMTime)
+			return nil, savePostOut{}, fmt.Errorf("%s：请先用 read_post 读取最新内容再重试，或向用户确认后传 force=true 强制覆盖",
+				conflict.Message)
 		}
 		return nil, savePostOut{}, errors.New(s.cleanError(fmt.Sprint(message)))
 	}

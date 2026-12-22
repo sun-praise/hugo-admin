@@ -222,6 +222,37 @@ func login(t *testing.T, client *http.Client, base string) {
 	}
 }
 
+func TestPostCreateDoesNotOverwrite(t *testing.T) {
+	contentDir := t.TempDir()
+	ts := newTestServerWithContent(t, contentDir)
+	client := ts.Client()
+	login(t, client, ts.URL)
+
+	status, body := doJSON(t, client, "POST", ts.URL+"/api/post/create", map[string]any{"title": "重复文章"})
+	if status != http.StatusOK {
+		t.Fatalf("create: %d %v", status, body)
+	}
+	path, _ := body["path"].(string)
+	file := filepath.Join(contentDir, filepath.FromSlash(path))
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("创建的文件不存在: %v", err)
+	}
+	if err := os.WriteFile(file, []byte("已改写\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	status, body = doJSON(t, client, "POST", ts.URL+"/api/post/create", map[string]any{"title": "重复文章"})
+	if status != http.StatusConflict || body["success"] != false {
+		t.Fatalf("重复 create = %d %v，应 409", status, body)
+	}
+	if msg, _ := body["message"].(string); !strings.Contains(msg, "同名文章已存在") {
+		t.Fatalf("message = %q", msg)
+	}
+	if data, _ := os.ReadFile(file); string(data) != "已改写\n" {
+		t.Fatalf("重复创建不应覆盖文件: %q", data)
+	}
+}
+
 func TestSSEEvents(t *testing.T) {
 	ts := newTestServer(t)
 	client := ts.Client()

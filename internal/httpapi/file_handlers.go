@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/sun-praise/hugo-admin/v3/internal/posts"
 )
@@ -114,7 +115,11 @@ func (s *Server) handlePostCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	ok, result := posts.CreatePost(s.cfg.ContentDir, title)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
+		status := http.StatusInternalServerError
+		if strings.HasPrefix(result, posts.ErrPostExists) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]any{
 			"success": false, "message": result,
 		})
 		return

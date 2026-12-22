@@ -341,15 +341,26 @@ func TestCreatePostTool(t *testing.T) {
 
 	var created createPostOut
 	mustCall(t, cs, "create_post", map[string]any{"title": "我的 Go 文章!"}, &created)
-	wantPath := "post/" + time.Now().Format("2006-01-02") + "-我的-Go-文章/index.md"
-	if created.Path != wantPath || created.GitPath != "content/"+wantPath || created.Message != "文章创建成功" {
+	// 不写死日期，避免用例跨午夜偶发失败：只校验日期段长度与 slug 后缀
+	if !strings.HasPrefix(created.Path, "post/") ||
+		!strings.HasSuffix(created.Path, "-我的-Go-文章/index.md") ||
+		len(created.Path) != len("post/2006-01-02-我的-Go-文章/index.md") ||
+		created.GitPath != "content/"+created.Path || created.Message != "文章创建成功" {
 		t.Fatalf("create_post = %#v", created)
 	}
+	wantPath := created.Path
 	var read readPostOut
 	mustCall(t, cs, "read_post", map[string]any{"path": wantPath}, &read)
 	if read.Frontmatter["title"] != "我的 Go 文章!" || read.Frontmatter["draft"] != true ||
 		!strings.Contains(read.Content, "在这里编写你的文章内容") || read.MTime == 0 {
 		t.Fatalf("新建文章 = %#v", read)
+	}
+
+	// 含 YAML 特殊字符的标题也能生成合法 frontmatter
+	mustCall(t, cs, "create_post", map[string]any{"title": "A: B #c"}, &created)
+	mustCall(t, cs, "read_post", map[string]any{"path": created.Path}, &read)
+	if read.Frontmatter["title"] != "A: B #c" {
+		t.Fatalf("特殊标题 frontmatter = %#v", read.Frontmatter)
 	}
 
 	// 同名文章再次创建应报错，且不覆盖已有内容
@@ -458,6 +469,28 @@ func TestSavePostTool(t *testing.T) {
 	mustCall(t, cs, "read_post", map[string]any{"path": "post/fresh/index.md"}, &read)
 	if read.Frontmatter["title"] != "Fresh" || read.Frontmatter["draft"] != true || read.Content != "fresh body" {
 		t.Fatalf("新建带 frontmatter = %#v", read)
+	}
+
+	// 已有 frontmatter 的文章省略 frontmatter 会报错（避免静默抹掉 draft 等字段），
+	// 显式传空对象 {} 才清空 frontmatter
+	missingFM := mustFail(t, cs, "save_post", map[string]any{
+		"path": "post/fresh/index.md", "content": "no fm\n",
+	}, "已有 frontmatter")
+	if !strings.Contains(missingFM, "frontmatter: {}") {
+		t.Fatalf("缺少显式清空的指引: %q", missingFM)
+	}
+	mustCall(t, cs, "read_post", map[string]any{"path": "post/fresh/index.md"}, &read)
+	if read.Frontmatter["title"] != "Fresh" || read.Content != "fresh body" {
+		t.Fatalf("省略 frontmatter 报错后文件应保持不变: %#v", read)
+	}
+	mustCall(t, cs, "save_post", map[string]any{
+		"path": "post/fresh/index.md", "frontmatter": map[string]any{}, "content": "bare body\n",
+	}, &saved)
+	// 注意用新变量：json.Unmarshal 到非 nil map 不会清掉上次解码留下的键
+	var cleared readPostOut
+	mustCall(t, cs, "read_post", map[string]any{"path": "post/fresh/index.md"}, &cleared)
+	if len(cleared.Frontmatter) != 0 || cleared.Content != "bare body\n" {
+		t.Fatalf("显式 {} 清空 frontmatter 后 = %#v", cleared)
 	}
 
 	// 保存后的改动可被 git_status 看到，并能用 git_commit 一并提交

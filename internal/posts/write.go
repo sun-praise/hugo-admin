@@ -1,12 +1,16 @@
 package posts
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/sun-praise/hugo-admin/v3/internal/frontmatter"
 )
@@ -219,8 +223,13 @@ func SaveFile(contentDir, filePath, content string, fmData map[string]any, expec
 	return true, "文件保存成功", newMtime
 }
 
+// ErrPostExists 是 CreatePost 遇到同名文章时的错误消息前缀，
+// 调用方（如 HTTP 路由）据此识别冲突。
+const ErrPostExists = "同名文章已存在"
+
 // CreatePost 对齐 create_post：slugify 标题、当日目录、手工构造
-// frontmatter（东八区时间）、返回相对路径。
+// frontmatter（东八区时间）、返回相对路径。目标 index.md 已存在时
+// 用 O_EXCL 原子失败，不覆盖已有文章。
 func CreatePost(contentDir, title string) (bool, string) {
 	slug := SlugifyTitle(title)
 	postName := time.Now().Format("2006-01-02") + "-" + slug
@@ -234,12 +243,24 @@ func CreatePost(contentDir, title string) (bool, string) {
 		return false, "创建文章失败: 生成的路径超出内容目录"
 	}
 
+	postFile := filepath.Join(postDir, "index.md")
+	rel, err := filepath.Rel(contentDir, postFile)
+	if err != nil {
+		return false, fmt.Sprintf("创建文章失败: %v", err)
+	}
+	relSlash := filepath.ToSlash(rel)
+
 	cst := time.FixedZone("CST", 8*3600)
 	dateStr := time.Now().In(cst).Format("2006-01-02T15:04:05+08:00")
+	// 标题经 YAML 编码，含 ": "、 "#"、引号或换行时也能生成合法 frontmatter
+	titleYAML, err := yaml.Marshal(title)
+	if err != nil {
+		return false, fmt.Sprintf("创建文章失败: %v", err)
+	}
 
 	var b strings.Builder
 	b.WriteString("---\n")
-	fmt.Fprintf(&b, "title: %s\n", title)
+	fmt.Fprintf(&b, "title: %s", titleYAML)
 	fmt.Fprintf(&b, "date: %s\n", dateStr)
 	b.WriteString("draft: true\n")
 	b.WriteString("categories: []\n")
@@ -247,15 +268,23 @@ func CreatePost(contentDir, title string) (bool, string) {
 	b.WriteString("---\n\n")
 	b.WriteString("在这里编写你的文章内容...\n")
 
-	postFile := filepath.Join(postDir, "index.md")
-	if err := os.WriteFile(postFile, []byte(b.String()), 0o644); err != nil {
-		return false, fmt.Sprintf("创建文章失败: %v", err)
-	}
-	rel, err := filepath.Rel(contentDir, postFile)
+	f, err := os.OpenFile(postFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return false, fmt.Sprintf("%s: %s", ErrPostExists, relSlash)
+		}
 		return false, fmt.Sprintf("创建文章失败: %v", err)
 	}
-	return true, filepath.ToSlash(rel)
+	if _, err := f.WriteString(b.String()); err != nil {
+		f.Close()
+		os.Remove(postFile)
+		return false, fmt.Sprintf("创建文章失败: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(postFile)
+		return false, fmt.Sprintf("创建文章失败: %v", err)
+	}
+	return true, relSlash
 }
 
 var (

@@ -21,7 +21,7 @@ import (
 
 // instructions 随 initialize 下发给客户端，是对模型的使用说明。
 const instructions = "hugo-admin 管理一个 Hugo 博客站点，工具分两类：\n" +
-	"1. 文章（search_posts / read_post / create_post / save_post）：path 相对 content 目录（如 post/hello/index.md），先 search_posts 找到路径再 read_post；新建文章用 create_post，写正文与 frontmatter 用 save_post（覆盖已有内容时带 expected_mtime 做乐观锁，确认要覆盖才传 force=true）。\n" +
+	"1. 文章（search_posts / read_post / create_post / save_post）：path 相对 content 目录（如 post/hello/index.md），先 search_posts 找到路径再 read_post；新建文章用 create_post，写正文与 frontmatter 用 save_post（已有 frontmatter 的文章要带上 frontmatter，覆盖已有内容时带 expected_mtime 做乐观锁，确认要覆盖才传 force=true）。\n" +
 	"2. git（git_*）：操作的是博客站点仓库，不是 hugo-admin 自身的代码。\n" +
 	"提交流程：git_status 看改动 → git_diff 看内容 → git_log 参考既有提交信息风格 → git_commit 提交。\n" +
 	"git_commit 只提交不推送；git_push 会推送到远端并通常触发站点部署，属于发布动作，调用前先确认用户确实要发布。"
@@ -95,7 +95,7 @@ func (s *Server) registerTools() {
 	), s.createPost)
 	mcp.AddTool(s.srv, writeTool(
 		"save_post", "保存文章",
-		"写入或更新一篇文章：path 相对 content 目录（如 post/hello/index.md），content 是 frontmatter 之外的正文；frontmatter 提供时整体替换 frontmatter 块，留空则把 content 原样写入。覆盖已有内容时建议带 expected_mtime（read_post / save_post 返回的 mtime）做乐观锁：文件已被改动会报错而不覆盖，确认要覆盖可传 force=true。返回新的 path、git_path 与 mtime。",
+		"写入或更新一篇文章：path 相对 content 目录（如 post/hello/index.md），content 是 frontmatter 之外的正文；frontmatter 提供时整体替换 frontmatter 块。目标文章已有 frontmatter 时必须显式传 frontmatter（用 read_post 返回的那份），传空对象 {} 才清空 frontmatter；新文件或原本没有 frontmatter 的文件不传则把 content 原样写入。覆盖已有内容时建议带 expected_mtime（read_post / save_post 返回的 mtime）做乐观锁：文件已被改动会报错而不覆盖，确认要覆盖可传 force=true。返回 path、git_path 与 mtime。",
 		true, false, false,
 	), s.savePost)
 	mcp.AddTool(s.srv, readOnlyTool(
