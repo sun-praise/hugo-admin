@@ -147,6 +147,23 @@ func TestGitStageCommitUnstage(t *testing.T) {
 	}
 }
 
+func TestGitIndexNotRepo(t *testing.T) {
+	// HugoRoot 存在但不是 git 仓库：stage / unstage 走 400 的业务错误，而不是 500
+	svc, err := git.New(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := newTestServerFull(t, "", svc, nil)
+	client := ts.Client()
+	login(t, client, ts.URL)
+	for _, path := range []string{"/api/git/stage", "/api/git/unstage"} {
+		status, body := doJSON(t, client, "POST", ts.URL+path, map[string]any{"all": true})
+		if status != 400 || body["success"] != false || body["message"] != "当前目录不是有效的 git 仓库" {
+			t.Fatalf("%s 非仓库: %d %v", path, status, body)
+		}
+	}
+}
+
 func TestGitCommitRequiresLogin(t *testing.T) {
 	ts := newGitTestServer(t)
 	for _, path := range []string{"/api/git/stage", "/api/git/unstage", "/api/git/commit"} {
