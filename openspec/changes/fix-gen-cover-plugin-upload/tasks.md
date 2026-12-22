@@ -9,8 +9,16 @@
 - [x] 2.4 Manual upload: rewind the multipart reader before the local fallback after a plugin failure
 
 ## 3. Testing
-- [x] 3.1 testplugin: filenames containing `fail` return `Success=false` to exercise fallback
+- [x] 3.1 testplugin: filenames containing `fail` return `Success=false` to exercise fallback; `nourl` returns success with an empty URL; `hang` never reads (ctx-timeout Send failure); `mime-` prefix echoes the received Content-Type
 - [x] 3.2 Integration: plugin fails → local fallback saves the complete file (multi-chunk payload)
 - [x] 3.3 Integration: generated cover with a running plugin → CDN URL and no local `pics/`
 - [x] 3.4 importsvc: uploader used (cover + image = CDN URL, no local pics/); uploader failure → local pics/
 - [x] 3.5 `go vet ./...` and `go test -race ./...` green
+
+## 4. Review follow-ups
+- [x] 4.1 Empty plugin URL (`success=true, url=""`) is treated as an upload failure in `uploadViaPlugin`, so manual upload also falls back locally instead of returning an empty `url`
+- [x] 4.2 Rewind before the local fallback checks the `Seek` error and returns 500 instead of saving a truncated file
+- [x] 4.3 Uploaded cover names include a 6-hex hash of the article path and a random suffix (`cover_<unix>_<hash><nonce>.png`) so CDN object keys cannot collide across articles generated in the same second; local fallback names are unchanged
+- [x] 4.4 `uploadGeneratedImage` takes a context: editor path uses `r.Context()`, import's background cover uses `context.Background()`
+- [x] 4.5 `uploadViaPlugin` enforces `posts.MaxImageSize` on the plugin path; oversize aborts and the local fallback reports the size error
+- [x] 4.6 Tests for every early-return branch of `uploadViaPlugin` / `uploadGeneratedImage`, ctx-timeout Send failure, empty URL, oversize, missing Content-Type and rewind failure

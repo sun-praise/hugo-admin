@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -72,7 +73,7 @@ func (s *Server) handleImageGenCover(w http.ResponseWriter, r *http.Request) {
 	}
 	imageBytes, _ := result.([]byte)
 
-	saveOK, saveResult := aigen.StoreGeneratedImage(articlePath, imageBytes, s.cfg.ContentDir, time.Now(), s.uploadGeneratedImage)
+	saveOK, saveResult := aigen.StoreGeneratedImage(articlePath, imageBytes, s.cfg.ContentDir, time.Now(), s.generatedImageUploader(r.Context()))
 	if !saveOK {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"success": false, "message": saveResult})
@@ -141,7 +142,8 @@ func (s *Server) handleArticleImport(w http.ResponseWriter, r *http.Request) {
 	imgCfg := importsvc.ImageCfg{
 		APIKey: os.Getenv("OPENROUTER_API_KEY"),
 		Model:  os.Getenv("IMAGE_GEN_MODEL"),
-		Upload: s.uploadGeneratedImage,
+		// 封面在后台 goroutine 生成，响应返回后请求 ctx 已取消，须用 Background
+		Upload: s.generatedImageUploader(context.Background()),
 	}
 	eventScope := util.NewOperationID()
 
@@ -211,7 +213,8 @@ func (s *Server) handleArticleImportJSON(w http.ResponseWriter, r *http.Request)
 	imgCfg := importsvc.ImageCfg{
 		APIKey: os.Getenv("OPENROUTER_API_KEY"),
 		Model:  os.Getenv("IMAGE_GEN_MODEL"),
-		Upload: s.uploadGeneratedImage,
+		// 封面在后台 goroutine 生成，响应返回后请求 ctx 已取消，须用 Background
+		Upload: s.generatedImageUploader(context.Background()),
 	}
 
 	result := importsvc.Import(s.cfg.ContentDir, filename, []byte(content), title,

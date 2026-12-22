@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -300,13 +301,16 @@ func TestImportCoverViaUploader(t *testing.T) {
 	res := Import(contentDir, "f.md", []byte("# 独特标题八\n正文"), "", false, true, true,
 		AICfg{}, ImageCfg{APIKey: "k", Upload: upload}, nil, "", fixedNow)
 
-	want := fmt.Sprintf("https://cdn.example.com/cover_%d.png", fixedNow.Unix())
 	if string(gotData) != "fake-png-bytes" {
 		t.Fatalf("上传器收到的数据 = %q", gotData)
 	}
 	_, fm := readArticle(t, contentDir, res.Path)
-	if fm["cover"] != want || fm["image"] != want {
-		t.Fatalf("cover=%#v image=%#v, want %q", fm["cover"], fm["image"], want)
+	// 上传文件名 = cover_<ts>_<文章路径哈希><随机后缀>.png，cover/image 都指向它
+	want := fmt.Sprintf(`^https://cdn\.example\.com/cover_%d_[0-9a-f]{10}\.png$`, fixedNow.Unix())
+	for _, k := range []string{"cover", "image"} {
+		if v, _ := fm[k].(string); !regexp.MustCompile(want).MatchString(v) {
+			t.Fatalf("%s = %#v, want %s", k, fm[k], want)
+		}
 	}
 	matches, _ := filepath.Glob(filepath.Join(contentDir, filepath.Dir(res.Path), "pics", "*"))
 	if len(matches) != 0 {

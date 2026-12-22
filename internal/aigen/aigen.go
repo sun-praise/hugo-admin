@@ -5,6 +5,7 @@ package aigen
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -365,7 +366,7 @@ type Uploader func(filename, mimeType, articlePath string, data []byte) (url str
 // SaveGeneratedImage 本地保存。文章仓库通常忽略 pics/，本地封面部署后会 404。
 func StoreGeneratedImage(articlePath string, imageBytes []byte, contentDir string, now time.Time, upload Uploader) (bool, string) {
 	if upload != nil {
-		if url, ok := upload(generatedCoverName(now), "image/png", articlePath, imageBytes); ok && url != "" {
+		if url, ok := upload(uploadedCoverName(articlePath, now), "image/png", articlePath, imageBytes); ok && url != "" {
 			return true, url
 		}
 	}
@@ -374,6 +375,14 @@ func StoreGeneratedImage(articlePath string, imageBytes []byte, contentDir strin
 
 func generatedCoverName(now time.Time) string {
 	return fmt.Sprintf("cover_%d.png", now.Unix())
+}
+
+// uploadedCoverName 是上传到外部存储的文件名。CDN 对象 key 跨文章共享，只有
+// 秒级时间戳时同一秒两篇文章的封面会互相覆盖：并入文章路径短哈希 + 随机后缀。
+func uploadedCoverName(articlePath string, now time.Time) string {
+	nonce := make([]byte, 2)
+	_, _ = rand.Read(nonce) // Go 1.24+ 的 crypto/rand.Read 不返回错误
+	return fmt.Sprintf("cover_%d_%06x%x.png", now.Unix(), hashString(articlePath)&0xffffff, nonce)
 }
 
 // ExtractImageFromURL 暴露内部工具供测试（data:/http: 图片提取）。

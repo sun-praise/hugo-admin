@@ -17,6 +17,12 @@ var routeImageExtensions = map[string]bool{
 	"png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true, "webp": true,
 }
 
+// rewind 把插件已消费的 reader 拨回开头；包级变量便于测试注入失败。
+var rewind = func(rs io.Seeker) error {
+	_, err := rs.Seek(0, 0)
+	return err
+}
+
 // POST /api/image/upload（multipart: file + article_path）
 func (s *Server) handleImageUpload(w http.ResponseWriter, r *http.Request) {
 	file, header, err := r.FormFile("file")
@@ -72,7 +78,12 @@ func (s *Server) handleImageUpload(w http.ResponseWriter, r *http.Request) {
 			}
 			// 插件上传失败 → 回退本地保存（对齐 Python fallback 语义）。
 			// 插件已把 reader 读到 EOF，先 rewind，否则会存出空文件。
-			file.Seek(0, 0)
+			if err := rewind(file); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"success": false, "message": "重置文件读取位置失败: " + err.Error(),
+				})
+				return
+			}
 		}
 	}
 

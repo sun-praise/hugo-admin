@@ -9,7 +9,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sun-praise/hugo-admin/v3/internal/aigen"
 	"github.com/sun-praise/hugo-admin/v3/internal/plugin"
+	"github.com/sun-praise/hugo-admin/v3/internal/posts"
 	pb "github.com/sun-praise/hugo-admin/v3/proto"
 )
 
@@ -348,7 +350,7 @@ func (s *Server) pluginExists(name string) bool {
 }
 
 // uploadViaPlugin 经 ImageUploader 能力插件上传，返回公开 URL；
-// 失败返回 ok=false 由调用方回退本地保存。
+// 失败（含插件回 success 但 url 为空）返回 ok=false，由调用方回退本地保存。
 func (s *Server) uploadViaPlugin(ctx context.Context, name, filename, mimeType string, file io.Reader, articlePath string) (string, bool) {
 	conn := s.plugins().Conn(name)
 	if conn == nil {
@@ -360,11 +362,18 @@ func (s *Server) uploadViaPlugin(ctx context.Context, name, filename, mimeType s
 	if err != nil {
 		return "", false
 	}
+	// 与本地回退同一上限：超限即中断，由回退分支给出统一的大小错误
+	limited := io.LimitReader(file, posts.MaxImageSize+1)
 	buf := make([]byte, 64*1024)
+	var sent int64
 	first := true
 	for {
-		n, readErr := file.Read(buf)
+		n, readErr := limited.Read(buf)
 		if n > 0 {
+			sent += int64(n)
+			if sent > posts.MaxImageSize {
+				return "", false
+			}
 			chunk := &pb.ImageUploadChunk{Data: buf[:n]}
 			if first {
 				chunk.Filename = filename
@@ -385,8 +394,8 @@ func (s *Server) uploadViaPlugin(ctx context.Context, name, filename, mimeType s
 		return "", false
 	}
 	resp, err := stream.CloseAndRecv()
-	if err != nil || !resp.Success {
-		fmt.Printf("Plugin image upload failed: %v %s\n", err, resp.GetMessage())
+	if err != nil || !resp.Success || resp.Url == "" {
+		fmt.Printf("Plugin image upload failed: %v %s url=%q\n", err, resp.GetMessage(), resp.GetUrl())
 		return "", false
 	}
 	return resp.Url, true
@@ -394,7 +403,7 @@ func (s *Server) uploadViaPlugin(ctx context.Context, name, filename, mimeType s
 
 // uploadGeneratedImage 把内存中的图片字节经 image_upload 能力插件上传（AI 生成
 // 封面用，与手动上传同一条路）；无插件或失败返回 ok=false。
-func (s *Server) uploadGeneratedImage(filename, mimeType, articlePath string, data []byte) (string, bool) {
+func (s *Server) uploadGeneratedImage(ctx context.Context, filename, mimeType, articlePath string, data []byte) (string, bool) {
 	if s.pluginMgr == nil {
 		return "", false
 	}
@@ -403,5 +412,14 @@ func (s *Server) uploadGeneratedImage(filename, mimeType, articlePath string, da
 		return "", false
 	}
 	name, _ := target["name"].(string)
-	return s.uploadViaPlugin(context.Background(), name, filename, mimeType, bytes.NewReader(data), articlePath)
+	return s.uploadViaPlugin(ctx, name, filename, mimeType, bytes.NewReader(data), articlePath)
+}
+
+// generatedImageUploader 把 uploadGeneratedImage 适配成 aigen.Uploader。ctx 决定
+// CDN 上传的生命周期：编辑器内生成传请求 ctx（客户端断开即取消）；导入的封面
+// 在后台 goroutine 生成，响应返回后请求 ctx 已取消，须传 context.Background()。
+func (s *Server) generatedImageUploader(ctx context.Context) aigen.Uploader {
+	return func(filename, mimeType, articlePath string, data []byte) (string, bool) {
+		return s.uploadGeneratedImage(ctx, filename, mimeType, articlePath, data)
+	}
 }
