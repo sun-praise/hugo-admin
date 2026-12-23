@@ -85,9 +85,10 @@ func New(cfg *config.Config, store *auth.Store, broker *realtime.Broker, opts Op
 		apiToken: opts.APIToken}
 	// MCP 服务端与内置助手共用同一批后端依赖；鉴权走下方 guardMiddleware
 	s.mcpSrv = mcpsrv.New("hugo-admin", cfg.Version, mcpsrv.Deps{
-		ContentDir: cfg.ContentDir,
-		RepoRoot:   cfg.HugoRoot,
-		Git:        opts.Git,
+		ContentDir:        cfg.ContentDir,
+		RepoRoot:          cfg.HugoRoot,
+		Git:               opts.Git,
+		AllowedCategories: s.allowedCategories,
 	})
 	s.routes()
 	return s

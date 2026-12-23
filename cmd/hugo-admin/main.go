@@ -74,9 +74,10 @@ func main() {
 	settingsSvc := settings.NewService(
 		filepath.Join(cfg.HugoRoot, ".admin", "settings.json"),
 		map[string]string{
-			"AI_BASE_URL":   os.Getenv("AI_BASE_URL"),
-			"AI_MODEL":      os.Getenv("AI_MODEL"),
-			"HUGO_BASE_DIR": cfg.HugoRoot,
+			"AI_BASE_URL":        os.Getenv("AI_BASE_URL"),
+			"AI_MODEL":           os.Getenv("AI_MODEL"),
+			"HUGO_BASE_DIR":      cfg.HugoRoot,
+			"ALLOWED_CATEGORIES": os.Getenv("ALLOWED_CATEGORIES"),
 		},
 		filepath.Join(cfg.ContentDir, ".admin", "settings.json"),
 	)

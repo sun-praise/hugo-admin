@@ -40,7 +40,8 @@ import {
   type MobilePane,
 } from '../utils/previewCollapse';
 import type { Mermaid } from 'mermaid';
-import type { FileData, ImageItem, Backlink, Frontmatter } from '../types';
+import type { FileData, ImageItem, Backlink, Frontmatter, Settings } from '../types';
+import { findInvalidCategories, parseCategoryInput } from '../utils/categories';
 import { useEvents } from '../hooks/useEvents';
 import { AssistPanel, type EditorSelection } from '../components/AssistPanel/AssistPanel';
 import { useAssist } from '../components/AssistPanel/useAssist';
@@ -126,6 +127,7 @@ export default function Editor() {
   const [fmEdit, setFmEdit] = useState<Record<string, string>>({});
   const [fmTagsStr, setFmTagsStr] = useState('');
   const [fmCategoriesStr, setFmCategoriesStr] = useState('');
+  const [allowedCategories, setAllowedCategories] = useState<string[]>([]);
   const [fmDateLocal, setFmDateLocal] = useState('');
   const [fmExtraFields, setFmExtraFields] = useState<Array<{ key: string; value: string }>>([]);
   const [images, setImages] = useState<ImageItem[]>([]);
@@ -147,6 +149,16 @@ export default function Editor() {
   useEffect(() => {
     writePreviewCollapsed(getLocalStorage(), previewCollapsed);
   }, [previewCollapsed]);
+
+  useEffect(() => {
+    get<{ success: boolean; settings?: Settings }>('/api/settings')
+      .then((data) => {
+        setAllowedCategories(data.settings?.posts?.allowed_categories ?? []);
+      })
+      .catch(() => {
+        // 白名单提示为辅助功能：拉取失败不阻塞编辑器
+      });
+  }, []);
   const togglePreview = useCallback(() => {
     const next = !previewCollapsed;
     setPreviewCollapsed(next);
@@ -359,7 +371,7 @@ export default function Editor() {
       fm.tags = fmTagsStr.split(',').map((s) => s.trim()).filter(Boolean);
     }
     if (fmCategoriesStr.trim()) {
-      fm.categories = fmCategoriesStr.split(',').map((s) => s.trim()).filter(Boolean);
+      fm.categories = parseCategoryInput(fmCategoriesStr);
     }
     for (const field of fmExtraFields) {
       if (field.key.trim()) {
@@ -626,16 +638,16 @@ export default function Editor() {
     if (!confirm('确定要发布这篇文章吗？发布后将无法撤销草稿状态。')) return;
     setPublishing(true);
     try {
-      const data = await post<{ success: boolean; message?: string }>('/api/article/publish', { file_path: currentFile });
+      const data = await post<{ success: boolean; message?: string; error?: string }>('/api/article/publish', { file_path: currentFile });
       if (data.success) {
         toast('发布成功');
         setIsPublished(true);
         await loadFile();
       } else {
-        toast('发布失败: ' + data.message);
+        toast('发布失败: ' + (data.error || data.message || '未知错误'));
       }
-    } catch {
-      toast('发布失败');
+    } catch (error) {
+      toast('发布失败: ' + (error as Error).message);
     } finally {
       setPublishing(false);
     }
@@ -1448,7 +1460,27 @@ export default function Editor() {
               </div>
               <div>
                 <label className="block text-sm font-medium text-[#3f3f46] mb-1">categories (逗号分隔)</label>
-                <input type="text" value={fmCategoriesStr} onChange={(e) => setFmCategoriesStr(e.target.value)} placeholder="cat1, cat2" className="w-full px-3 py-2 border border-[#e4e4e7] rounded-lg text-sm focus:ring-2 focus:ring-[#d4d4d8]" />
+                <input
+                  type="text"
+                  list={allowedCategories.length > 0 ? 'category-whitelist-options' : undefined}
+                  value={fmCategoriesStr}
+                  onChange={(e) => setFmCategoriesStr(e.target.value)}
+                  placeholder={allowedCategories.length > 0 ? allowedCategories.join(', ') : 'cat1, cat2'}
+                  className="w-full px-3 py-2 border border-[#e4e4e7] rounded-lg text-sm focus:ring-2 focus:ring-[#d4d4d8]"
+                />
+                {allowedCategories.length > 0 && (
+                  <>
+                    <datalist id="category-whitelist-options">
+                      {allowedCategories.map((cat) => <option key={cat} value={cat} />)}
+                    </datalist>
+                    <p className="mt-1 text-xs text-[#52525b]">可选分类：{allowedCategories.join('、')}</p>
+                    {findInvalidCategories(parseCategoryInput(fmCategoriesStr), allowedCategories).length > 0 && (
+                      <p className="mt-1 text-xs text-red-600">
+                        以下分类不在白名单内（保存/发布会被拒绝）：{findInvalidCategories(parseCategoryInput(fmCategoriesStr), allowedCategories).join('、')}
+                      </p>
+                    )}
+                  </>
+                )}
               </div>
               <div>
                 <label className="block text-sm font-medium text-[#3f3f46] mb-1">cover</label>

@@ -33,6 +33,8 @@ type Deps struct {
 	ContentDir string
 	RepoRoot   string
 	Git        *git.Service
+	// AllowedCategories 返回分类白名单；nil 或返回空切片表示不限制。
+	AllowedCategories func() []string
 }
 
 // Server 是注册好工具与 prompt 的 MCP 服务端，可直接作为 http.Handler 挂载。

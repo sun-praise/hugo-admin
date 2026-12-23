@@ -23,6 +23,7 @@ import {
 } from '../utils/api';
 import type { AvailableTheme, ConfigFileInfo } from '../utils/api';
 import type { Settings as SettingsType, Theme } from '../types';
+import { parseCategoryInput } from '../utils/categories';
 type TabKey = 'general' | 'project' | 'themes' | 'config';
 
 // 预览实例绑在 0.0.0.0（或配置里的 127.0.0.1），浏览器直接访问会指向本机；
@@ -49,6 +50,7 @@ export default function SettingsPage() {
   const [apiKeySource, setApiKeySource] = useState('none');
   const [apiKeyHint, setApiKeyHint] = useState('');
   const [listmonkApiKeyInput, setListmonkApiKeyInput] = useState('');
+  const [allowedCategoriesInput, setAllowedCategoriesInput] = useState('');
   const [apiTokenInfo, setApiTokenInfo] = useState<{ enabled: boolean; masked: string; source: string }>({
     enabled: false, masked: '', source: 'none',
   });
@@ -251,6 +253,7 @@ export default function SettingsPage() {
           name: settings.theme?.name || '',
         },
       });
+      setAllowedCategoriesInput((settings.posts?.allowed_categories || []).join(', '));
       setApiKeySource(settings.ai?.api_key_source || 'none');
       setApiKeyHint(settings.ai?.api_key_hint || '');
     } catch (error) {
@@ -508,6 +511,9 @@ export default function SettingsPage() {
         theme: {
           name: form.theme.name,
         },
+        posts: {
+          allowed_categories: parseCategoryInput(allowedCategoriesInput),
+        },
       };
       if (apiKeyInput.trim() !== '') {
         payload.ai.api_key = apiKeyInput.trim();
@@ -599,6 +605,21 @@ export default function SettingsPage() {
                     <p className="mt-2 text-xs text-[#52525b]">Hugo 预览服务器的基础 URL。留空则使用默认值。</p>
                   </div>
                 </div>
+              </div>
+
+              <div className="rounded-[10px] border border-[#e4e4e7] bg-white p-6">
+                <h3 className="text-lg font-medium mb-4">文章分类白名单</h3>
+                <label className="block text-sm font-medium text-[#3f3f46] mb-2">允许的文章分类（逗号分隔，区分大小写）</label>
+                <input
+                  type="text"
+                  value={allowedCategoriesInput}
+                  onChange={(e) => setAllowedCategoriesInput(e.target.value)}
+                  placeholder="如：编程, DevOps, AI, 生活（留空表示不限制）"
+                  className="w-full px-3 py-2 border border-[#e4e4e7] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#d4d4d8] text-sm"
+                />
+                <p className="mt-2 text-xs text-[#52525b]">
+                  作用于 content/post 下的文章：保存与发布时会拒绝列表之外的分类，AI 生成 frontmatter 与导入时只保留列表内分类。保存后立即生效，留空则不限制。初始默认值可通过环境变量 ALLOWED_CATEGORIES 指定。
+                </p>
               </div>
 
               <div className="rounded-[10px] border border-[#e4e4e7] bg-white p-6">

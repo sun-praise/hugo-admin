@@ -22,9 +22,10 @@ var rePathSeparators = regexp.MustCompile(`[\\/]`)
 
 // AICfg / ImageCfg 对齐同名 dict 参数。
 type AICfg struct {
-	APIKey  string
-	BaseURL string
-	Model   string
+	APIKey            string
+	BaseURL           string
+	Model             string
+	AllowedCategories []string
 }
 
 type ImageCfg struct {
@@ -87,12 +88,25 @@ func Import(contentDir, filename string, raw []byte, title string,
 		}
 	}
 
+	// 导入自带分类清洗：非白名单分类剔除并告警，避免导入后过不了博客 CI
+	if len(aiCfg.AllowedCategories) > 0 {
+		kept, dropped := posts.FilterCategoriesCanonical(posts.CategoryList(fm["categories"]), aiCfg.AllowedCategories)
+		if len(dropped) > 0 {
+			warnings = append(warnings, fmt.Sprintf("已忽略不在允许列表中的分类: %s", strings.Join(dropped, ", ")))
+		}
+		if len(kept) > 0 {
+			fm["categories"] = kept
+		} else {
+			delete(fm, "categories")
+		}
+	}
+
 	// AI frontmatter 富化（仅填缺）
 	if genFM {
 		if aiCfg.APIKey == "" {
 			warnings = append(warnings, "未配置 AI API Key，跳过 frontmatter 生成")
 		} else {
-			ok, result := aigen.GenerateFrontmatter(body, aiCfg.APIKey, aiCfg.BaseURL, aiCfg.Model, now)
+			ok, result := aigen.GenerateFrontmatter(body, aiCfg.APIKey, aiCfg.BaseURL, aiCfg.Model, now, aiCfg.AllowedCategories...)
 			if !ok {
 				warnings = append(warnings, fmt.Sprintf("frontmatter 生成失败：%v", result))
 			} else if suggested, ok := result.(map[string]any); ok {
@@ -112,7 +126,7 @@ func Import(contentDir, filename string, raw []byte, title string,
 	}
 
 	// 写入文章（草稿，暂无封面）
-	writeOK, _, _ := posts.SaveFile(contentDir, articlePath, body, fm, nil)
+	writeOK, _, _ := posts.SaveFile(contentDir, articlePath, body, fm, nil, aiCfg.AllowedCategories...)
 	if !writeOK {
 		return Result{
 			Path: "", Title: resolvedTitle,

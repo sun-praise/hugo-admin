@@ -38,7 +38,7 @@ func withFileLock(path string, fn func() (bool, string)) (bool, string) {
 
 // PublishArticle 对齐 publish_article：draft true → false，无 publishDate
 // 则补东八区时间；已发布返回"文章已经发布"。
-func PublishArticle(contentDir, filePath string) (bool, string, string) {
+func PublishArticle(contentDir, filePath string, allowedCategories ...string) (bool, string, string) {
 	operationID := util.NewOperationID()
 	abs := joinContent(contentDir, filePath)
 	if !isSafePath(contentDir, abs) {
@@ -65,6 +65,12 @@ func PublishArticle(contentDir, filePath string) (bool, string, string) {
 		if !draft {
 			return false, "文章已经发布"
 		}
+		allowed := CleanCategoryWhitelist(allowedCategories)
+		if len(allowed) > 0 && isPostFile(contentDir, abs) {
+			if invalid := ValidateCategories(CategoryList(doc.Metadata["categories"]), allowed); len(invalid) > 0 {
+				return false, "发布失败: " + (&InvalidCategoriesError{Invalid: invalid, Allowed: allowed}).Error()
+			}
+		}
 		doc.Metadata["draft"] = false
 		if _, has := doc.Metadata["publishDate"]; !has {
 			cst := time.FixedZone("CST", 8*3600)
@@ -79,12 +85,12 @@ func PublishArticle(contentDir, filePath string) (bool, string, string) {
 }
 
 // BulkPublishArticles 对齐 bulk_publish_articles。
-func BulkPublishArticles(contentDir string, filePaths []string) map[string]any {
+func BulkPublishArticles(contentDir string, filePaths []string, allowedCategories ...string) map[string]any {
 	results := make([]map[string]any, 0, len(filePaths))
 	published, failed := 0, 0
 	cst := time.FixedZone("CST", 8*3600)
 	for _, filePath := range filePaths {
-		ok, message, _ := PublishArticle(contentDir, filePath)
+		ok, message, _ := PublishArticle(contentDir, filePath, allowedCategories...)
 		entry := map[string]any{
 			"file_path":    filePath,
 			"success":      ok,
@@ -112,7 +118,7 @@ func BulkPublishArticles(contentDir string, filePaths []string) map[string]any {
 }
 
 // GetPublishStatus 对齐 get_publish_status：draft 缺省视为 true。
-func GetPublishStatus(contentDir, filePath string) map[string]any {
+func GetPublishStatus(contentDir, filePath string, allowedCategories ...string) map[string]any {
 	abs := joinContent(contentDir, filePath)
 	if !isSafePath(contentDir, abs) {
 		return map[string]any{
@@ -139,6 +145,12 @@ func GetPublishStatus(contentDir, filePath string) map[string]any {
 	publishErrors := []string{}
 	if title, _ := doc.Metadata["title"].(string); title == "" {
 		publishErrors = append(publishErrors, "缺少标题")
+	}
+	allowed := CleanCategoryWhitelist(allowedCategories)
+	if len(allowed) > 0 && isPostFile(contentDir, abs) {
+		if invalid := ValidateCategories(CategoryList(doc.Metadata["categories"]), allowed); len(invalid) > 0 {
+			publishErrors = append(publishErrors, (&InvalidCategoriesError{Invalid: invalid, Allowed: allowed}).Error())
+		}
 	}
 
 	var lastPublished any

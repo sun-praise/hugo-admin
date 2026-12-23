@@ -23,7 +23,7 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
   if (!response.ok) {
     try {
       const error = await response.json();
-      throw new Error(error.message || `HTTP ${response.status}`);
+      throw new Error(error.message || error.error || `HTTP ${response.status}`);
     } catch (e) {
       if (e instanceof Error && e.message !== `HTTP ${response.status}`) throw e;
       throw new Error(`HTTP ${response.status}: ${response.statusText}`, { cause: e });

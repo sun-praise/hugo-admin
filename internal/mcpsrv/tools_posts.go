@@ -182,7 +182,11 @@ func (s *Server) savePost(_ context.Context, _ *mcp.CallToolRequest, in savePost
 	if !in.Force {
 		expected = in.ExpectedMtime
 	}
-	ok, message, mtime := posts.SaveFile(s.deps.ContentDir, rel, in.Content, in.Frontmatter, expected)
+	var allowed []string
+	if s.deps.AllowedCategories != nil {
+		allowed = s.deps.AllowedCategories()
+	}
+	ok, message, mtime := posts.SaveFile(s.deps.ContentDir, rel, in.Content, in.Frontmatter, expected, allowed...)
 	if !ok {
 		if conflict, isConflict := message.(posts.ConflictInfo); isConflict {
 			return nil, savePostOut{}, fmt.Errorf("%s：请先用 read_post 读取最新内容再重试，或向用户确认后传 force=true 强制覆盖",

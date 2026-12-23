@@ -45,8 +45,9 @@ type fmCacheEntry struct {
 }
 
 // GenerateFrontmatter 对齐 generate_frontmatter：AI 生成 description/tags/
-// categories 建议（截断/数量约束/30 分钟缓存）。
-func GenerateFrontmatter(content, apiKey, baseURL, model string, now time.Time) (bool, any) {
+// categories 建议（截断/数量约束/30 分钟缓存）。allowedCategories 非空时
+// 注入 prompt 白名单约束，并对输出做白名单过滤与标准拼写归一。
+func GenerateFrontmatter(content, apiKey, baseURL, model string, now time.Time, allowedCategories ...string) (bool, any) {
 	if apiKey == "" {
 		return false, "AI API Key 未配置"
 	}
@@ -59,7 +60,8 @@ func GenerateFrontmatter(content, apiKey, baseURL, model string, now time.Time) 
 		return false, "文章内容为空"
 	}
 
-	cacheKey := fmt.Sprintf("%x", hashString(snippet))
+	allowed := cleanAllowed(allowedCategories)
+	cacheKey := fmt.Sprintf("%x", hashString(snippet+"\x00"+strings.Join(allowed, "\x1f")))
 	fmCacheMu.Lock()
 	if cached, ok := fmCache[cacheKey]; ok && now.Sub(cached.at) < fmCacheTTL {
 		fm := cached.fm
@@ -72,8 +74,12 @@ func GenerateFrontmatter(content, apiKey, baseURL, model string, now time.Time) 
 		"只返回一个 JSON 对象，包含以下键（均为可选）：\n" +
 		"- \"description\": 文章摘要，中文，1-2 句话 (string)\n" +
 		"- \"tags\": 相关标签数组 (array of strings, 最多 5 个)\n" +
-		"- \"categories\": 分类数组 (array of strings, 最多 2 个)\n\n" +
-		"文章内容:\n---\n" + snippet + "\n---\n\n" +
+		"- \"categories\": 分类数组 (array of strings, 最多 2 个)\n"
+	if len(allowed) > 0 {
+		prompt += "- 重要：\"categories\" 只能从以下列表中选择（大小写必须与列表完全一致），不得创造或返回列表之外的分类：" +
+			strings.Join(allowed, ", ") + "\n"
+	}
+	prompt += "\n文章内容:\n---\n" + snippet + "\n---\n\n" +
 		"只返回 JSON 对象，不要 markdown 代码块，不要解释。"
 
 	text, ok := chatCompletion(apiKey, baseURL, model, prompt, 0.3, 60*time.Second)
@@ -94,15 +100,16 @@ func GenerateFrontmatter(content, apiKey, baseURL, model string, now time.Time) 
 	if err := json.Unmarshal([]byte(text), &raw); err != nil || raw == nil {
 		return false, "AI 返回了无效的 JSON"
 	}
-	result := SanitizeFrontmatter(raw)
+	result := SanitizeFrontmatter(raw, allowed...)
 	fmCacheMu.Lock()
 	fmCache[cacheKey] = fmCacheEntry{at: now, fm: result}
 	fmCacheMu.Unlock()
 	return true, result
 }
 
-// SanitizeFrontmatter 对齐 _sanitize_frontmatter。
-func SanitizeFrontmatter(fm map[string]any) map[string]any {
+// SanitizeFrontmatter 对齐 _sanitize_frontmatter。allowedCategories 非空时
+// categories 仅保留白名单内项（大小写不敏感匹配后映射回白名单标准拼写）。
+func SanitizeFrontmatter(fm map[string]any, allowedCategories ...string) map[string]any {
 	result := map[string]any{}
 	if desc, ok := fm["description"].(string); ok {
 		if trimmed := strings.TrimSpace(desc); trimmed != "" {
@@ -113,11 +120,11 @@ func SanitizeFrontmatter(fm map[string]any) map[string]any {
 			result["description"] = trimmed
 		}
 	}
-	if tags, ok := fm["tags"].([]any); ok {
+	if tags := stringItems(fm["tags"]); tags != nil {
 		out := []string{}
 		for _, t := range tags {
-			if s, ok := t.(string); ok && strings.TrimSpace(s) != "" {
-				out = append(out, strings.TrimSpace(s))
+			if s := strings.TrimSpace(t); s != "" {
+				out = append(out, s)
 			}
 			if len(out) >= maxTags {
 				break
@@ -127,11 +134,24 @@ func SanitizeFrontmatter(fm map[string]any) map[string]any {
 			result["tags"] = out
 		}
 	}
-	if cats, ok := fm["categories"].([]any); ok {
+	allowed := cleanAllowed(allowedCategories)
+	if cats := stringItems(fm["categories"]); cats != nil {
 		out := []string{}
+		seen := map[string]bool{}
 		for _, c := range cats {
-			if s, ok := c.(string); ok && strings.TrimSpace(s) != "" {
-				out = append(out, strings.TrimSpace(s))
+			s := strings.TrimSpace(c)
+			if s == "" {
+				continue
+			}
+			if len(allowed) > 0 {
+				canonical, ok := matchAllowed(s, allowed)
+				if !ok || seen[canonical] {
+					continue
+				}
+				seen[canonical] = true
+				out = append(out, canonical)
+			} else {
+				out = append(out, s)
 			}
 			if len(out) >= maxCategories {
 				break
@@ -142,6 +162,50 @@ func SanitizeFrontmatter(fm map[string]any) map[string]any {
 		}
 	}
 	return result
+}
+
+func stringItems(v any) []string {
+	switch t := v.(type) {
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, item := range t {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return t
+	}
+	return nil
+}
+
+func cleanAllowed(allowed []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, a := range allowed {
+		a = strings.TrimSpace(a)
+		if a == "" || seen[a] {
+			continue
+		}
+		seen[a] = true
+		out = append(out, a)
+	}
+	return out
+}
+
+func matchAllowed(s string, allowed []string) (string, bool) {
+	for _, a := range allowed {
+		if a == s {
+			return a, true
+		}
+	}
+	for _, a := range allowed {
+		if strings.EqualFold(a, s) {
+			return a, true
+		}
+	}
+	return "", false
 }
 
 func hashString(s string) uint64 {

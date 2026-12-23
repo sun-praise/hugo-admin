@@ -69,6 +69,9 @@ export interface Settings {
   theme: {
     name: string;
   };
+  posts?: {
+    allowed_categories?: string[];
+  };
 }
 
 export interface Theme {
