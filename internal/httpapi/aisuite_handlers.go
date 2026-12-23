@@ -33,7 +33,7 @@ func (s *Server) handleFMGenerate(w http.ResponseWriter, r *http.Request) {
 			"success": false, "message": "AI API Key 未配置"})
 		return
 	}
-	ok, result := aigen.GenerateFrontmatter(content, cfg.APIKey, cfg.BaseURL, cfg.Model, time.Now())
+	ok, result := aigen.GenerateFrontmatter(content, cfg.APIKey, cfg.BaseURL, cfg.Model, time.Now(), s.allowedCategories()...)
 	if !ok {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"success": false, "message": fmt.Sprintf("%v", result)})
@@ -152,7 +152,7 @@ func (s *Server) handleArticleImport(w http.ResponseWriter, r *http.Request) {
 		formBool(r.FormValue("generate_frontmatter"), true),
 		formBool(r.FormValue("generate_cover"), true),
 		true,
-		importsvc.AICfg{APIKey: apiKey, BaseURL: baseURL, Model: model},
+		importsvc.AICfg{APIKey: apiKey, BaseURL: baseURL, Model: model, AllowedCategories: s.allowedCategories()},
 		imgCfg, s.broker, eventScope, time.Now())
 
 	if result.Path == "" {
@@ -221,7 +221,7 @@ func (s *Server) handleArticleImportJSON(w http.ResponseWriter, r *http.Request)
 		jsonBool(data, "generate_frontmatter", false),
 		jsonBool(data, "generate_cover", false),
 		jsonBool(data, "draft", true),
-		importsvc.AICfg{APIKey: apiKey, BaseURL: baseURL, Model: model},
+		importsvc.AICfg{APIKey: apiKey, BaseURL: baseURL, Model: model, AllowedCategories: s.allowedCategories()},
 		imgCfg, s.broker, util.NewOperationID(), time.Now())
 
 	if result.Path == "" {

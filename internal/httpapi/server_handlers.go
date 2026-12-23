@@ -20,7 +20,7 @@ func (s *Server) handleArticleStatus(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	status := posts.GetPublishStatus(s.cfg.ContentDir, filePath)
+	status := posts.GetPublishStatus(s.cfg.ContentDir, filePath, s.allowedCategories()...)
 	if errMsg, hasErr := status["error"]; hasErr {
 		code := http.StatusBadRequest
 		if msg, _ := errMsg.(string); strings.Contains(msg, "不存在") {
@@ -49,7 +49,7 @@ func (s *Server) handleArticleStatusBulk(w http.ResponseWriter, r *http.Request)
 		filePath, _ := p.(string)
 		results = append(results, map[string]any{
 			"file_path": filePath,
-			"status":    posts.GetPublishStatus(s.cfg.ContentDir, filePath),
+			"status":    posts.GetPublishStatus(s.cfg.ContentDir, filePath, s.allowedCategories()...),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -67,7 +67,7 @@ func (s *Server) handleArticlePublish(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	ok, message, operationID := posts.PublishArticle(s.cfg.ContentDir, filePath)
+	ok, message, operationID := posts.PublishArticle(s.cfg.ContentDir, filePath, s.allowedCategories()...)
 	if ok {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success":              true,
@@ -107,7 +107,7 @@ func (s *Server) handleArticlePublishBulk(w http.ResponseWriter, r *http.Request
 			paths = append(paths, str)
 		}
 	}
-	result := posts.BulkPublishArticles(s.cfg.ContentDir, paths)
+	result := posts.BulkPublishArticles(s.cfg.ContentDir, paths, s.allowedCategories()...)
 
 	failed := result["failed_count"].(int)
 	published := result["published_count"].(int)

@@ -164,8 +164,9 @@ func normalizeEditorValue(v any) any {
 }
 
 // SaveFile 对齐 save_file。expectedMtime 非 nil 时做乐观锁校验，
-// 冲突返回 ConflictInfo（调用方映射为 HTTP 409）。
-func SaveFile(contentDir, filePath, content string, fmData map[string]any, expectedMtime *float64) (bool, any, float64) {
+// 冲突返回 ConflictInfo（调用方映射为 HTTP 409）。allowedCategories 非空时
+// 对 content/post 下文件校验分类白名单，非法返回 *InvalidCategoriesError（400）。
+func SaveFile(contentDir, filePath, content string, fmData map[string]any, expectedMtime *float64, allowedCategories ...string) (bool, any, float64) {
 	abs := joinContent(contentDir, filePath)
 	if !isSafePath(contentDir, abs) {
 		return false, "访问被拒绝:文件不在允许的目录中", 0
@@ -182,6 +183,19 @@ func SaveFile(contentDir, filePath, content string, fmData map[string]any, expec
 					Message:        "文件已被其他人修改",
 				}, 0
 			}
+		}
+	}
+
+	allowed := CleanCategoryWhitelist(allowedCategories)
+	if len(allowed) > 0 && isPostFile(contentDir, abs) {
+		var cats []string
+		if len(fmData) > 0 {
+			cats = CategoryList(fmData["categories"])
+		} else if doc, err := frontmatter.Parse([]byte(content)); err == nil && !doc.Degraded {
+			cats = CategoryList(doc.Metadata["categories"])
+		}
+		if invalid := ValidateCategories(cats, allowed); len(invalid) > 0 {
+			return false, &InvalidCategoriesError{Invalid: invalid, Allowed: allowed}, 0
 		}
 	}
 

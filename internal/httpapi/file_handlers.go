@@ -77,7 +77,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ok, message, newMtime := posts.SaveFile(s.cfg.ContentDir, filePath, content, fmData, expected)
+	ok, message, newMtime := posts.SaveFile(s.cfg.ContentDir, filePath, content, fmData, expected, s.allowedCategories()...)
 	if !ok {
 		if conflict, isConflict := message.(posts.ConflictInfo); isConflict {
 			writeJSON(w, http.StatusConflict, map[string]any{
@@ -86,6 +86,12 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 				"current_content": conflict.CurrentContent,
 				"current_mtime":   conflict.CurrentMTime,
 				"message":         conflict.Message,
+			})
+			return
+		}
+		if catErr, isCatErr := message.(*posts.InvalidCategoriesError); isCatErr {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"success": false, "message": catErr.Error(),
 			})
 			return
 		}

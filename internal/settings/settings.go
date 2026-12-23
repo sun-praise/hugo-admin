@@ -27,6 +27,7 @@ type Settings struct {
 	Listmonk map[string]any `json:"listmonk"`
 	Theme    map[string]any `json:"theme"`
 	Security map[string]any `json:"security"`
+	Posts    map[string]any `json:"posts"`
 }
 
 type Service struct {
@@ -151,6 +152,17 @@ func (s *Service) UpdateSettings(updates map[string]any) (*Settings, error) {
 		}
 	}
 
+	// Posts
+	if postUpdates, ok := updates["posts"].(map[string]any); ok {
+		if v, ok := postUpdates["allowed_categories"]; ok {
+			cats, err := parseAllowedCategories(v)
+			if err != nil {
+				return nil, &ValidationError{err.Error()}
+			}
+			current.Posts["allowed_categories"] = cats
+		}
+	}
+
 	normalized, err := normalizeAndValidate(current)
 	if err != nil {
 		return nil, err
@@ -185,6 +197,9 @@ func (s *Service) ToPublicSettings(st *Settings) map[string]any {
 		},
 		"security": map[string]any{
 			"api_token": MaskAPIKey(secToken),
+		},
+		"posts": map[string]any{
+			"allowed_categories": normalizeCategorySlice(st.Posts["allowed_categories"]),
 		},
 	}
 }
@@ -250,6 +265,11 @@ func (s *Service) loadUnlocked() (*Settings, error) {
 			st.Security["api_token"] = v
 		}
 	}
+	if posts, ok := fileSettings["posts"].(map[string]any); ok {
+		if v, ok := posts["allowed_categories"]; ok {
+			st.Posts["allowed_categories"] = v
+		}
+	}
 
 	// listmonk 未配置时从 ~/.config/secret.yml 迁移
 	migrated := false
@@ -286,6 +306,9 @@ func (s *Service) defaults_() *Settings {
 		},
 		Theme:    map[string]any{"name": ""},
 		Security: map[string]any{"api_token": ""},
+		Posts: map[string]any{
+			"allowed_categories": splitCategoryText(s.defaults["ALLOWED_CATEGORIES"]),
+		},
 	}
 }
 
@@ -408,7 +431,71 @@ func normalizeAndValidate(st *Settings) (*Settings, error) {
 		Security: map[string]any{
 			"api_token": strings.TrimSpace(fmt.Sprintf("%v", orNil(st.Security["api_token"], ""))),
 		},
+		Posts: map[string]any{
+			"allowed_categories": normalizeCategorySlice(st.Posts["allowed_categories"]),
+		},
 	}, nil
+}
+
+func normalizeCategorySlice(v any) []string {
+	cats, err := parseAllowedCategories(v)
+	if err != nil || cats == nil {
+		return []string{}
+	}
+	return cats
+}
+
+// parseAllowedCategories 接受数组或逗号（含中文逗号）分隔字符串，去空白去重。
+func parseAllowedCategories(v any) ([]string, error) {
+	var raw []string
+	switch t := v.(type) {
+	case nil:
+		return []string{}, nil
+	case string:
+		raw = splitCategoryText(t)
+		return dedupeCategories(raw), nil
+	case []string:
+		raw = t
+	case []any:
+		for _, item := range t {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("分类白名单的每一项必须是字符串")
+			}
+			raw = append(raw, s)
+		}
+	default:
+		return nil, fmt.Errorf("allowed_categories 必须是字符串数组或逗号分隔字符串")
+	}
+	var expanded []string
+	for _, s := range raw {
+		expanded = append(expanded, splitCategoryText(s)...)
+	}
+	return dedupeCategories(expanded), nil
+}
+
+func splitCategoryText(s string) []string {
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '，' || r == '\n' })
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func dedupeCategories(items []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, s := range items {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
 }
 
 func isDeepSeekOfficial(baseURL string) bool {
