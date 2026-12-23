@@ -434,3 +434,20 @@ func TestPlaygroundWatchedEventsMatchBackend(t *testing.T) {
 		}
 	}
 }
+
+func TestImportStripsAllInvalidCategories(t *testing.T) {
+	contentDir := t.TempDir()
+	raw := "---\ntitle: 全是非法分类\ndate: 2026-12-23T10:00:00+08:00\ncategories: [随笔, 测试]\n---\n\n正文\n"
+	res := Import(contentDir, "all-invalid.md", []byte(raw), "", false, false, true,
+		AICfg{AllowedCategories: []string{"编程"}}, ImageCfg{}, nil, "", fixedNow)
+	if res.Path == "" {
+		t.Fatalf("导入应成功: %#v", res)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "随笔") || !strings.Contains(res.Warnings[0], "测试") {
+		t.Fatalf("warnings = %#v", res.Warnings)
+	}
+	_, fm := readArticle(t, contentDir, res.Path)
+	if cats, ok := fm["categories"].([]any); !ok || len(cats) != 0 {
+		t.Fatalf("全被剔除后 categories 应为空数组: %#v", fm["categories"])
+	}
+}

@@ -78,3 +78,24 @@ func TestGenerateFrontmatterWhitelistPromptAndCache(t *testing.T) {
 		t.Fatalf("新白名单下无合法分类，不应沿用旧 categories: %#v", res)
 	}
 }
+
+func TestSanitizeFrontmatterWhitelistEdgeCases(t *testing.T) {
+	// 空白项跳过；[]string 形态也接受
+	out := SanitizeFrontmatter(map[string]any{
+		"tags":       []string{" a ", ""},
+		"categories": []string{" ", "AI", " "},
+	}, []string{"AI"}...)
+	if tags := out["tags"].([]string); len(tags) != 1 || tags[0] != "a" {
+		t.Fatalf("tags = %#v", out["tags"])
+	}
+	if cats := out["categories"].([]string); len(cats) != 1 || cats[0] != "AI" {
+		t.Fatalf("categories = %#v", out["categories"])
+	}
+
+	// 白名单含空白/重复项时先清洗再匹配
+	out = SanitizeFrontmatter(map[string]any{"categories": []any{" AI "}},
+		" ", "AI", "AI")
+	if cats := out["categories"].([]string); len(cats) != 1 || cats[0] != "AI" {
+		t.Fatalf("categories = %#v", out["categories"])
+	}
+}
