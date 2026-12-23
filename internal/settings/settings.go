@@ -439,7 +439,7 @@ func normalizeAndValidate(st *Settings) (*Settings, error) {
 
 func normalizeCategorySlice(v any) []string {
 	cats, err := parseAllowedCategories(v)
-	if err != nil || cats == nil {
+	if err != nil {
 		return []string{}
 	}
 	return cats

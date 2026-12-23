@@ -108,3 +108,48 @@ func TestFilterCategoriesCanonical(t *testing.T) {
 		t.Fatalf("kept=%v dropped=%v", kept, dropped)
 	}
 }
+
+func TestCategoryListVariants(t *testing.T) {
+	if got := CategoryList(" AI "); len(got) != 1 || got[0] != "AI" {
+		t.Fatalf("string 形态 = %v", got)
+	}
+	if got := CategoryList("   "); got != nil {
+		t.Fatalf("空白 string 应为 nil: %v", got)
+	}
+	if got := CategoryList(42); got != nil {
+		t.Fatalf("不支持的类型应为 nil: %v", got)
+	}
+	if got := CategoryList([]any{" a ", 1, "", "b"}); strings.Join(got, ",") != "a,b" {
+		t.Fatalf("[]any = %v", got)
+	}
+}
+
+func TestCleanCategoryWhitelist(t *testing.T) {
+	if got := CleanCategoryWhitelist(nil); got != nil {
+		t.Fatalf("空输入应为 nil: %v", got)
+	}
+	if got := CleanCategoryWhitelist([]string{" ", "AI", "AI", " DevOps "}); strings.Join(got, ",") != "AI,DevOps" {
+		t.Fatalf("去空白去重 = %v", got)
+	}
+}
+
+func TestValidateCategoriesNoop(t *testing.T) {
+	if got := ValidateCategories([]string{"随笔"}, nil); got != nil {
+		t.Fatalf("空白名单不应校验: %v", got)
+	}
+	if got := ValidateCategories(nil, []string{"AI"}); got != nil {
+		t.Fatalf("无分类不应校验: %v", got)
+	}
+}
+
+func TestFilterCategoriesCanonicalEdgeCases(t *testing.T) {
+	allowed := []string{"AI"}
+	cats := []string{"随笔"}
+	if kept, dropped := FilterCategoriesCanonical(cats, nil); len(kept) != 1 || dropped != nil {
+		t.Fatalf("空白名单应原样返回: %v %v", kept, dropped)
+	}
+	kept, dropped := FilterCategoriesCanonical([]string{"", "  ", "随笔", "随笔", "ai"}, allowed)
+	if strings.Join(kept, ",") != "AI" || strings.Join(dropped, ",") != "随笔" {
+		t.Fatalf("空白跳过、dropped 去重: kept=%v dropped=%v", kept, dropped)
+	}
+}

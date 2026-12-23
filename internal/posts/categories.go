@@ -142,10 +142,7 @@ func contains(list []string, s string) bool {
 
 // isPostFile 判断目标文件是否位于 content/post 下（与博客 CI 校验目录一致）。
 func isPostFile(contentDir, absPath string) bool {
-	rel, err := filepath.Rel(resolvePath(contentDir), resolvePath(absPath))
-	if err != nil {
-		return false
-	}
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	return len(parts) >= 2 && parts[0] == "post"
+	sep := string(filepath.Separator)
+	prefix := resolvePath(contentDir) + sep + "post" + sep
+	return strings.HasPrefix(resolvePath(absPath), prefix)
 }
